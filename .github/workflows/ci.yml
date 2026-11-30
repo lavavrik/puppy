@@ -1,9 +1,15 @@
 name: CI
 
-# Manual only: builds and tests run locally. Start this from the Actions tab
-# (or `gh workflow run CI --ref <branch>`) when a cross-platform check is wanted.
-# The release workflow also runs it before publishing.
+# Runs on every push to main and every pull request, on all six platforms. It
+# can also be started from the Actions tab (or `gh workflow run CI --ref <branch>`),
+# and the release workflow calls it before publishing. No concurrency group here:
+# see the note in release.yml.
 on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE-*']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE-*']
   workflow_dispatch:
   workflow_call:
 
