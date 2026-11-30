@@ -1,5 +1,7 @@
 # puppy
 
+[![CI](https://github.com/lavavrik/puppy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lavavrik/puppy/actions/workflows/ci.yml)
+
 A modern terminal download manager written in Rust. It downloads over HTTP(S),
 FTP(S), SFTP and BitTorrent (magnet links and `.torrent` files), with a
 full-screen dashboard. A background daemon owns every download and the queue,
@@ -335,6 +337,9 @@ known limits are in [docs/browser.md](docs/browser.md).
 | `crates/puppy-client`     | Client library: connecting, requests, events, auto-spawning.    |
 | `crates/puppy-testserver` | HTTP, FTP(S) and SFTP servers for tests (throttling, failures). |
 | `extension/`              | The browser extension (MV3) that hands downloads to puppy.      |
+
+How the pieces fit together (daemon, protocol, engines, dashboard) is in
+[docs/architecture.md](docs/architecture.md).
 
 ## Releasing
 
