@@ -231,18 +231,22 @@ pub fn could_run(path: &Path) -> bool {
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
-    if ext.is_some_and(|e| RUNS_CODE.contains(&e.as_str())) {
-        return true;
+    ext.is_some_and(|e| RUNS_CODE.contains(&e.as_str())) || has_exec_bit(path)
+}
+
+/// Unix: an execute bit on a file (unreadable metadata counts as set).
+#[cfg(unix)]
+fn has_exec_bit(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::metadata(path) {
+        Ok(m) => m.is_file() && m.permissions().mode() & 0o111 != 0,
+        Err(_) => true,
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        match std::fs::metadata(path) {
-            Ok(m) => m.is_file() && m.permissions().mode() & 0o111 != 0,
-            Err(_) => true,
-        }
-    }
-    #[cfg(not(unix))]
+}
+
+/// Windows has no execute bit: the extension list decides.
+#[cfg(not(unix))]
+fn has_exec_bit(_: &Path) -> bool {
     false
 }
 
