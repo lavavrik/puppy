@@ -399,8 +399,15 @@ mod tests {
             win[0].raw.as_deref(),
             Some(r#"/select,"C:\d\a b.iso""#.as_ref())
         );
+        assert_eq!(programs(&plan(&dir, Os::Other)), ["xdg-open"]);
+    }
 
-        let linux = plan(&file, Os::Other);
+    /// The freedesktop plan needs a Unix absolute path for its `file://` URI (on
+    /// Windows `/d/…` is not absolute, and that plan never runs there).
+    #[cfg(unix)]
+    #[test]
+    fn freedesktop_plan_selects_via_dbus() {
+        let linux = plan(&Target::File("/d/a b.iso".into()), Os::Other);
         assert_eq!(programs(&linux), ["dbus-send", "xdg-open"]);
         assert!(linux[0].check && !linux[1].check);
         assert!(
@@ -409,7 +416,6 @@ mod tests {
                 .contains(&"array:string:file:///d/a%20b.iso".into())
         );
         assert_eq!(linux[1].args, ["/d"]);
-        assert_eq!(programs(&plan(&dir, Os::Other)), ["xdg-open"]);
     }
 
     #[test]
@@ -461,6 +467,7 @@ mod tests {
         assert_eq!(open_plan(p, Os::Other).args, ["/d/a.pdf"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn comma_in_path_skips_dbus() {
         let steps = plan(&Target::File("/d/a,b.iso".into()), Os::Other);
