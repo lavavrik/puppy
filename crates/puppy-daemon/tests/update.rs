@@ -1052,6 +1052,7 @@ mod daemon {
                 kind: NotifyKind::Updated,
                 title: "puppy updated".into(),
                 body: format!("puppy updated to {}", env!("CARGO_PKG_VERSION")),
+                reveal: None,
             }]
         );
         // Once only.

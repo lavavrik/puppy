@@ -9,6 +9,7 @@ pub mod files;
 pub mod input_file;
 pub mod list;
 mod metalink;
+pub mod open;
 pub mod output;
 pub mod seed;
 pub mod ssh;

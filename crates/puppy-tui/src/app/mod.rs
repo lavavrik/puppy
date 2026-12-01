@@ -10,6 +10,7 @@ pub mod picker;
 pub mod split;
 
 use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -325,6 +326,16 @@ pub enum Cmd {
     /// Leave the dashboard and start the updated puppy in its place: the runtime
     /// restores the terminal, then executes the new binary with the same arguments.
     Reexec,
+    /// Show a download in the file manager (`o`): `path` is the download's (if known),
+    /// `fallback` the daemon's download folder. Runs locally, without the daemon; see
+    /// [`puppy_core::reveal`].
+    Reveal {
+        path: Option<PathBuf>,
+        fallback: Option<PathBuf>,
+    },
+    /// Open a finished download with its default app (`O`); refused for anything
+    /// that could run as a program (see [`puppy_core::reveal::open_file`]).
+    OpenFile(PathBuf),
     Quit,
 }
 
@@ -1390,6 +1401,29 @@ impl App {
             KeyAction::Seed => {
                 if let Some(d) = self.target(Action::Seed, now) {
                     self.mode = Mode::Popup(Popup::Seed(SeedForm::new(&d)));
+                }
+            }
+            KeyAction::OpenFolder => {
+                // Any state: an unfinished download shows its `.part` or its folder.
+                let path = self
+                    .selected_index()
+                    .and_then(|_| self.selection())
+                    .and_then(|d| d.path.clone());
+                let fallback = self.settings.as_ref().map(|s| s.download_dir.clone());
+                return vec![Cmd::Reveal { path, fallback }];
+            }
+            KeyAction::OpenFile => {
+                let Some(d) = self.selected_index().and_then(|_| self.selection()) else {
+                    return Vec::new();
+                };
+                let finished = matches!(d.state, WireState::Completed | WireState::Seeding { .. });
+                match (&d.path, finished) {
+                    (Some(p), true) => return vec![Cmd::OpenFile(p.clone())],
+                    _ => self.push_toast(
+                        "only a finished download can be opened (o shows its folder)",
+                        ToastKind::Info,
+                        now,
+                    ),
                 }
             }
             KeyAction::GlobalLimits => {

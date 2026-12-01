@@ -23,15 +23,7 @@ pub struct DesktopNotifier {
 
 impl DesktopNotifier {
     pub fn new() -> Self {
-        Self::with_backend(|n| {
-            notify_rust::Notification::new()
-                .appname("puppy")
-                .summary(&n.title)
-                .body(&n.body)
-                .show()
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        })
+        Self::with_backend(show)
     }
 
     pub(crate) fn with_backend(
@@ -65,6 +57,78 @@ impl DesktopNotifier {
             tx: Mutex::new(Some(tx)),
             done: Mutex::new(Some(done_rx)),
             logged,
+        }
+    }
+}
+
+/// Hands `n` to the system. Where the notification server supports actions
+/// (freedesktop: Linux, the BSDs), a popup with [`Notification::reveal`] gets an "Open
+/// folder" button, and clicking the popup itself does the same. macOS and Windows
+/// popups have no button: notify-rust exposes no actions there.
+fn show(n: &Notification) -> Result<(), String> {
+    let mut popup = notify_rust::Notification::new();
+    popup.appname("puppy").summary(&n.title).body(&n.body);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Some(path) = &n.reveal {
+        return actions::show_with_open(popup, path.clone());
+    }
+    popup.show().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod actions {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tracing::debug;
+
+    /// The button's action id; "default" is a click on the popup itself.
+    const OPEN: &str = "open-folder";
+    /// Popups whose button is being listened for at once. Each needs a thread blocked
+    /// until the popup is clicked or closed (some servers keep popups for long), so
+    /// past this many, new popups come without the button.
+    const MAX_WAITING: usize = 8;
+    static WAITING: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn show_with_open(
+        mut popup: notify_rust::Notification,
+        path: PathBuf,
+    ) -> Result<(), String> {
+        if WAITING.fetch_add(1, Ordering::SeqCst) >= MAX_WAITING {
+            WAITING.fetch_sub(1, Ordering::SeqCst);
+            return popup.show().map(|_| ()).map_err(|e| e.to_string());
+        }
+        popup
+            .action("default", "Open folder")
+            .action(OPEN, "Open folder");
+        let handle = match popup.show() {
+            Ok(h) => h,
+            Err(e) => {
+                WAITING.fetch_sub(1, Ordering::SeqCst);
+                return Err(e.to_string());
+            }
+        };
+        let spawned = std::thread::Builder::new()
+            .name("puppy-notify-action".into())
+            .spawn(move || {
+                handle.wait_for_action(|action| {
+                    if action == "default" || action == OPEN {
+                        open(&path);
+                    }
+                });
+                WAITING.fetch_sub(1, Ordering::SeqCst);
+            });
+        if spawned.is_err() {
+            WAITING.fetch_sub(1, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    fn open(path: &std::path::Path) {
+        use puppy_core::reveal::{resolve, reveal};
+        // The file may have moved since: resolve again (its folder, at worst).
+        if let Err(e) = resolve(Some(path), None).and_then(|t| reveal(&t)) {
+            debug!("open folder from a notification: {e}");
         }
     }
 }
@@ -110,6 +174,7 @@ mod tests {
             kind: NotifyKind::Completed,
             title: "puppy".into(),
             body: body.into(),
+            reveal: None,
         }
     }
 

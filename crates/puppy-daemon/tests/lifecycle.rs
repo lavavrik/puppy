@@ -745,12 +745,22 @@ async fn pending_notification_flushed_on_shutdown() {
     wait_state(&mut c, id, |s| matches!(s, WireState::Completed)).await;
     drop(c);
     shutdown(&env, d).await;
+    let got = rec.take();
+    // "Open folder" selects the finished file.
+    let reveal = got.first().and_then(|n| n.reveal.clone());
+    assert!(
+        reveal
+            .as_deref()
+            .is_some_and(|p| p.ends_with("a.bin") && p.is_file()),
+        "{reveal:?}"
+    );
     assert_eq!(
-        rec.take(),
+        got,
         [Notification {
             kind: NotifyKind::Completed,
             title: "puppy".into(),
-            body: "Finished: a.bin".into()
+            body: "Finished: a.bin".into(),
+            reveal,
         }]
     );
 }

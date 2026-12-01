@@ -431,6 +431,8 @@ fn label(cmd: &Cmd) -> &'static str {
         Cmd::RestartDaemon => "restart daemon",
         Cmd::InstallUpdate => crate::app::UPDATE_LABEL,
         Cmd::Reexec => "restart puppy",
+        Cmd::Reveal { .. } => "open folder",
+        Cmd::OpenFile(_) => "open",
         Cmd::Quit => "quit",
     }
 }

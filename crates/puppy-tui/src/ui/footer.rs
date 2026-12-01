@@ -10,6 +10,7 @@ use super::{grey_out, groups, spans, stale, width};
 use crate::app::{Action, AddField, App, HitTarget, Mode, Popup};
 use crate::format;
 use crate::theme::Token;
+use puppy_proto::WireState;
 
 /// The global throughput sparkline at the right of the stats line.
 const SPARK_MAX: u16 = 24;
@@ -208,6 +209,11 @@ fn normal_hints(app: &App) -> Vec<Hint> {
         if can(action) {
             v.push(hint(key, label, Some(c)));
         }
+    }
+    // `o` works for every download; the hint only shows once there is a file to see.
+    if sel.is_some_and(|d| matches!(d.state, WireState::Completed | WireState::Seeding { .. })) {
+        v.push(hint("o", "folder", Some('o')));
+        v.push(hint("O", "open", Some('O')));
     }
     if !app.filter.is_empty() {
         v.push(hint("Esc", "clear filter", Some(ESC)));

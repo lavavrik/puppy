@@ -1104,3 +1104,45 @@ fn install_after_reexec_is_not_ours() {
         a.banner
     );
 }
+
+#[test]
+fn o_opens_the_selection_or_the_download_folder() {
+    // Any state works (an unfinished download shows its `.part` or folder).
+    let d = DownloadSnapshot {
+        path: Some("/tmp/a.iso".into()),
+        ..snap(1, "a.iso", WireState::Active)
+    };
+    let (mut a, now) = connected(vec![d]);
+    assert_eq!(
+        a.update(ch('o'), now),
+        vec![Cmd::Reveal {
+            path: Some("/tmp/a.iso".into()),
+            fallback: Some("/tmp".into()),
+        }]
+    );
+    // Nothing selected: the daemon's download folder.
+    let (mut a, now) = connected(vec![]);
+    assert_eq!(
+        a.update(ch('o'), now),
+        vec![Cmd::Reveal {
+            path: None,
+            fallback: Some("/tmp".into()),
+        }]
+    );
+}
+
+#[test]
+fn shift_o_opens_only_finished_downloads() {
+    let with_path = |state| DownloadSnapshot {
+        path: Some("/tmp/a.pdf".into()),
+        ..snap(1, "a.pdf", state)
+    };
+    let (mut a, now) = connected(vec![with_path(WireState::Completed)]);
+    assert_eq!(
+        a.update(ch('O'), now),
+        vec![Cmd::OpenFile("/tmp/a.pdf".into())]
+    );
+    let (mut a, now) = connected(vec![with_path(WireState::Active)]);
+    assert!(a.update(ch('O'), now).is_empty());
+    assert!(a.toasts[0].text.contains("only a finished download"));
+}

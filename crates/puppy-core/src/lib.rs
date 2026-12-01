@@ -7,6 +7,7 @@ pub mod http;
 pub mod limiter;
 pub mod metalink;
 pub mod meter;
+pub mod reveal;
 pub mod sftp;
 pub mod tls;
 pub mod types;

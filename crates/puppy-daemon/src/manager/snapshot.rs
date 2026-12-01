@@ -135,6 +135,15 @@ impl Manager {
         Some(inner.snap(id, e, None, false).0.name)
     }
 
+    /// Where download `id` is on disk, as its snapshot says (`None`: unknown id, or no
+    /// path yet).
+    pub fn download_path(&self, id: DownloadId) -> Option<std::path::PathBuf> {
+        let inner = &self.inner;
+        let st = inner.lock();
+        let e = st.entries.get(&id)?;
+        inner.snap(id, e, None, false).0.path
+    }
+
     /// Every download in queue order, finished ones (completed or seeding) last (most
     /// recently finished first), plus totals (seeding counts as completed, choosing
     /// files as paused).

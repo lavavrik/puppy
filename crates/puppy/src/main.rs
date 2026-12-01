@@ -204,6 +204,19 @@ enum Command {
         /// The download's id (see `puppy ls`).
         id: String,
     },
+    /// Show a download in the file manager, selected in its folder (no id: the
+    /// download folder).
+    Open {
+        /// The download's id (see `puppy ls`).
+        id: Option<String>,
+        /// Print the path instead of opening it.
+        #[arg(long)]
+        print: bool,
+        /// Open the finished file with its default app instead (never a program,
+        /// installer or script).
+        #[arg(long, requires = "id")]
+        file: bool,
+    },
     /// Pause downloads (ids, or `all`).
     Pause {
         #[arg(required = true, value_name = "ID")]
@@ -439,6 +452,9 @@ fn main() -> ExitCode {
             }
             Some(Command::Ls { state }) => cli::list::ls(&Ctx::from_env(cli.json)?, state).await,
             Some(Command::Info { id }) => cli::list::info(&Ctx::from_env(cli.json)?, &id).await,
+            Some(Command::Open { id, print, file }) => {
+                cli::open::run(&Ctx::from_env(cli.json)?, id.as_deref(), print, file).await
+            }
             Some(Command::Files { id }) => cli::files::files(&Ctx::from_env(cli.json)?, &id).await,
             Some(Command::Select { id, specs }) => {
                 cli::files::select(&Ctx::from_env(cli.json)?, &id, &specs).await

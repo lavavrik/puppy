@@ -1,6 +1,7 @@
 //! Desktop notifications: which events notify, how bursts are grouped, and the popup
 //! text. Delivery to the OS lives behind the [`Notifier`] trait.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -41,6 +42,8 @@ pub struct Item {
     pub id: DownloadId,
     pub name: String,
     pub detail: Option<String>,
+    /// Where the download is on disk (filled in by the task for finished downloads).
+    pub path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +51,8 @@ pub struct Notification {
     pub kind: NotifyKind,
     pub title: String,
     pub body: String,
+    /// What an "Open folder" button shows (see [`reveal_path`]); `None`: no button.
+    pub reveal: Option<PathBuf>,
 }
 
 impl Notification {
@@ -57,6 +62,7 @@ impl Notification {
             kind: NotifyKind::Updated,
             title: "puppy updated".to_string(),
             body: format!("puppy updated to {version}"),
+            reveal: None,
         }
     }
 }
@@ -74,6 +80,7 @@ pub fn classify(ev: &Event, cfg: &NotificationsConfig) -> Option<(NotifyKind, It
                 id: *id,
                 name: name.clone(),
                 detail: None,
+                path: None,
             },
         )),
         Event::Failed {
@@ -86,6 +93,7 @@ pub fn classify(ev: &Event, cfg: &NotificationsConfig) -> Option<(NotifyKind, It
                 id: *id,
                 name: String::new(),
                 detail: Some(reason.clone()),
+                path: None,
             },
         )),
         Event::ChoosingFiles { id, name } if cfg.choose_files => Some((
@@ -94,6 +102,7 @@ pub fn classify(ev: &Event, cfg: &NotificationsConfig) -> Option<(NotifyKind, It
                 id: *id,
                 name: name.clone(),
                 detail: None,
+                path: None,
             },
         )),
         Event::SeedingFinished { id } if cfg.seeding_finished => Some((
@@ -102,6 +111,7 @@ pub fn classify(ev: &Event, cfg: &NotificationsConfig) -> Option<(NotifyKind, It
                 id: *id,
                 name: String::new(),
                 detail: None,
+                path: None,
             },
         )),
         _ => None,
@@ -155,7 +165,27 @@ pub fn render(kind: NotifyKind, items: &[Item]) -> Notification {
         kind,
         title: TITLE.to_string(),
         body,
+        reveal: reveal_path(kind, items),
     }
+}
+
+/// What "Open folder" shows for finished downloads: the one file (selected in its
+/// folder), or the folder a burst of them share. Nothing for other kinds, or when the
+/// downloads went to different folders.
+pub fn reveal_path(kind: NotifyKind, items: &[Item]) -> Option<PathBuf> {
+    if !matches!(kind, NotifyKind::Completed | NotifyKind::SeedingFinished) {
+        return None;
+    }
+    if let [it] = items {
+        return it.path.clone();
+    }
+    let mut parents = items
+        .iter()
+        .map(|i| i.path.as_deref().and_then(Path::parent));
+    let first = parents.next()??;
+    parents
+        .all(|p| p == Some(first))
+        .then(|| first.to_path_buf())
 }
 
 struct Group {
@@ -271,16 +301,19 @@ pub struct NotifyTask {
 }
 
 /// Subscribes to the daemon's events and delivers popups to `sink`: `lookup` gives the
-/// name of a download whose event carries none (called from the task, so it must be
-/// quick). One task; sending never blocks the manager.
+/// name of a download whose event carries none, `path_of` where a finished one is (for
+/// "Open folder"); both are called from the task, so they must be quick. One task;
+/// sending never blocks the manager.
 pub fn spawn(
     rx: broadcast::Receiver<Event>,
     lookup: impl Fn(DownloadId) -> Option<String> + Send + 'static,
+    path_of: impl Fn(DownloadId) -> Option<PathBuf> + Send + 'static,
     cfg: NotificationsConfig,
     sink: Arc<dyn Notifier>,
 ) -> NotifyTask {
     let stop = CancellationToken::new();
-    let handle = tokio::spawn(run(rx, lookup, cfg, sink.clone(), stop.clone()));
+    let lookups = Lookups { lookup, path_of };
+    let handle = tokio::spawn(run(rx, lookups, cfg, sink.clone(), stop.clone()));
     NotifyTask { stop, handle, sink }
 }
 
@@ -302,34 +335,50 @@ impl NotifyTask {
     }
 }
 
-fn enqueue(
+/// The task's view of the manager (see [`spawn`]).
+struct Lookups<N, P> {
+    lookup: N,
+    path_of: P,
+}
+
+fn enqueue<N, P>(
     ev: &Event,
     cfg: &NotificationsConfig,
-    lookup: &impl Fn(DownloadId) -> Option<String>,
+    lookups: &Lookups<N, P>,
     batcher: &mut Batcher,
-) {
+) where
+    N: Fn(DownloadId) -> Option<String>,
+    P: Fn(DownloadId) -> Option<PathBuf>,
+{
     if let Some((kind, mut item)) = classify(ev, cfg) {
         if item.name.is_empty() {
-            item.name = lookup(item.id).unwrap_or_else(|| format!("download {}", item.id));
+            item.name =
+                (lookups.lookup)(item.id).unwrap_or_else(|| format!("download {}", item.id));
+        }
+        if matches!(kind, NotifyKind::Completed | NotifyKind::SeedingFinished) {
+            item.path = (lookups.path_of)(item.id);
         }
         batcher.push(kind, item, Instant::now());
     }
 }
 
-async fn run(
+async fn run<N, P>(
     mut rx: broadcast::Receiver<Event>,
-    lookup: impl Fn(DownloadId) -> Option<String>,
+    lookups: Lookups<N, P>,
     cfg: NotificationsConfig,
     sink: Arc<dyn Notifier>,
     stop: CancellationToken,
-) {
+) where
+    N: Fn(DownloadId) -> Option<String>,
+    P: Fn(DownloadId) -> Option<PathBuf>,
+{
     let mut batcher = Batcher::new();
     loop {
         let deadline = batcher.next_deadline();
         tokio::select! {
             _ = stop.cancelled() => break,
             r = rx.recv() => match r {
-                Ok(ev) => enqueue(&ev, &cfg, &lookup, &mut batcher),
+                Ok(ev) => enqueue(&ev, &cfg, &lookups, &mut batcher),
                 Err(RecvError::Lagged(n)) => debug!(missed = n, "notifier lagged behind events"),
                 Err(RecvError::Closed) => break,
             },
@@ -348,7 +397,7 @@ async fn run(
     // Events already sent but not yet read count too.
     loop {
         match rx.try_recv() {
-            Ok(ev) => enqueue(&ev, &cfg, &lookup, &mut batcher),
+            Ok(ev) => enqueue(&ev, &cfg, &lookups, &mut batcher),
             Err(TryRecvError::Lagged(_)) => {}
             Err(_) => break,
         }
@@ -378,6 +427,7 @@ mod tests {
             id,
             name: name.into(),
             detail: None,
+            path: None,
         }
     }
 
@@ -386,6 +436,7 @@ mod tests {
             id,
             name: name.into(),
             detail: Some(why.into()),
+            path: None,
         }
     }
 
@@ -400,7 +451,8 @@ mod tests {
             Notification {
                 kind: NotifyKind::Completed,
                 title: "puppy".into(),
-                body: "Finished: ubuntu-24.04.iso".into()
+                body: "Finished: ubuntu-24.04.iso".into(),
+                reveal: None,
             }
         );
         assert_eq!(
@@ -627,6 +679,7 @@ mod tests {
         let _task = spawn(
             rx,
             lookup,
+            |_| None,
             NotificationsConfig::default(),
             Arc::new(rec.clone()),
         );
@@ -664,6 +717,7 @@ mod tests {
         let _task = spawn(
             rx,
             lookup,
+            |_| None,
             NotificationsConfig::default(),
             Arc::new(rec.clone()),
         );
@@ -684,6 +738,7 @@ mod tests {
         let _task = spawn(
             rx,
             |_| None,
+            |_| None,
             NotificationsConfig::default(),
             Arc::new(rec.clone()),
         );
@@ -702,7 +757,7 @@ mod tests {
             enabled: false,
             ..NotificationsConfig::default()
         };
-        let _task = spawn(rx, |_| None, cfg, Arc::new(rec.clone()));
+        let _task = spawn(rx, |_| None, |_| None, cfg, Arc::new(rec.clone()));
         tx.send(Event::Completed {
             id: 3,
             name: "c".into(),
@@ -718,6 +773,7 @@ mod tests {
         let rec = RecordingNotifier::default();
         let task = spawn(
             rx,
+            |_| None,
             |_| None,
             NotificationsConfig::default(),
             Arc::new(rec.clone()),

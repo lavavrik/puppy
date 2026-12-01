@@ -22,6 +22,10 @@ pub enum KeyAction {
     MoveDown,
     ChooseFiles,
     Seed,
+    /// `o`: show the selection in the file manager (no selection: the download folder).
+    OpenFolder,
+    /// `O`: open a finished download with its default app (never a program).
+    OpenFile,
     Filter,
     /// Esc: clear the filter.
     ClearFilter,
@@ -55,6 +59,8 @@ impl KeyAction {
             KeyAction::MoveDown => 'J',
             KeyAction::ChooseFiles => 'c',
             KeyAction::Seed => 's',
+            KeyAction::OpenFolder => 'o',
+            KeyAction::OpenFile => 'O',
             KeyAction::Filter => '/',
             KeyAction::ClearFilter => '\u{1b}',
             KeyAction::Help => '?',
@@ -84,6 +90,8 @@ impl KeyAction {
             'J' => KeyAction::MoveDown,
             'c' => KeyAction::ChooseFiles,
             's' => KeyAction::Seed,
+            'o' => KeyAction::OpenFolder,
+            'O' => KeyAction::OpenFile,
             '/' => KeyAction::Filter,
             '\u{1b}' => KeyAction::ClearFilter,
             '?' => KeyAction::Help,
@@ -161,6 +169,8 @@ mod tests {
         for a in [
             KeyAction::Down,
             KeyAction::Restart,
+            KeyAction::OpenFolder,
+            KeyAction::OpenFile,
             KeyAction::MoveDown,
             KeyAction::ClearFilter,
             KeyAction::Quit,

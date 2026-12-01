@@ -2172,3 +2172,42 @@ async fn add_input_file_torrent_options() {
     assert_eq!(d["state"]["time_target_secs"], 45 * 60, "{d}");
     assert_only_b_downloaded(&env);
 }
+
+/// `open --print` resolves without launching a file manager: the download folder without
+/// an id, something inside it for a download, exit 3 for an unknown id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn open_print_resolves_paths() {
+    let env = Env::new();
+    let dl = env.dl_dir();
+    std::fs::create_dir_all(&dl).unwrap();
+    std::fs::create_dir_all(env.home.path().join("config")).unwrap();
+    std::fs::write(
+        env.home.path().join("config/config.toml"),
+        format!("download_dir = {:?}\n", dl.to_str().unwrap()),
+    )
+    .unwrap();
+    let u = url_of(&env, "a");
+    env.run(&["add", "--paused", &u]);
+    let (status, out, err) = env.run(&["open", "--print"]);
+    assert!(status.success(), "{err}");
+    assert_eq!(out.trim_end(), dl.display().to_string());
+    let (status, out, err) = env.run(&["--json", "open", "1", "--print"]);
+    assert!(status.success(), "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["opened"], false, "{out}");
+    assert!(
+        v["path"]
+            .as_str()
+            .unwrap()
+            .starts_with(&*dl.to_string_lossy()),
+        "{out}"
+    );
+    let (status, _, err) = env.run(&["open", "99", "--print"]);
+    assert_eq!(status.code(), Some(3), "{err}");
+    // `--file`: only finished downloads, and only with an id.
+    let (status, _, err) = env.run(&["open", "1", "--file", "--print"]);
+    assert_eq!(status.code(), Some(1), "{err}");
+    assert!(err.contains("has not finished"), "{err}");
+    let (status, _, err) = env.run(&["open", "--file"]);
+    assert_eq!(status.code(), Some(2), "{err}");
+}

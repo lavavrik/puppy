@@ -236,9 +236,11 @@ pub async fn run_daemon(opts: DaemonOptions) -> anyhow::Result<RunOutcome> {
                 sink.notify(&Notification::updated(env!("CARGO_PKG_VERSION")));
             }
             let weak = Arc::downgrade(&manager);
+            let weak_path = weak.clone();
             Some(notify::spawn(
                 manager.events(),
                 move |id| weak.upgrade().and_then(|m| m.display_name(id)),
+                move |id| weak_path.upgrade().and_then(|m| m.download_path(id)),
                 notifications,
                 sink,
             ))

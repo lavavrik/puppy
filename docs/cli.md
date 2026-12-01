@@ -29,6 +29,10 @@ puppy status                                # "3 downloads, 1 active"
 puppy ls                                    # table of downloads
 puppy ls --state active,queued              # only these states
 puppy info 3                                # everything about download 3
+puppy open 3                                # show it in the file manager, file selected
+puppy open                                  # open the download folder
+puppy open 3 --print                        # print what would be shown instead (over SSH)
+puppy open 3 --file                         # open the finished file with its default app
 puppy pause 3 4                             # pause downloads (ids, or `all`)
 puppy resume all                            # resume paused or failed downloads
 puppy restart 3                             # start a failed / needs-attention download over
@@ -64,11 +68,26 @@ JSON value (`watch` excepted):
   0-based one, `number` the 1-based one the CLI uses).
 - `select`: `{"id","selection":{"indices","globs"}}` (0-based indices);
   `seed`: `{"id","policy":{"ratio","time_secs"}}`.
+- `open`: `{"kind":"file"|"folder","path":…,"opened":bool,"app":bool}`
+  (`opened` is false with `--print`; `app` is true with `--file`).
 - `stop`: `{"stopped":true}` or `{"running":false}`.
 - `watch --json` prints NDJSON: one event per line (`snapshot`, `added`,
   `completed`, `failed`, `removed`, `needs_attention`), snapshots included, so
   `puppy --json watch | jq` works; without `--json` it prints lines like
   `14:02:11 completed 3 a.iso` and leaves out snapshots.
+
+`puppy open` (and `o` in the dashboard) shows the finished file selected in its
+folder, its `.part` while it downloads, a multi-file torrent's own folder, or the
+nearest folder that exists yet. It uses `open -R` on macOS, `explorer /select,`
+on Windows, and elsewhere the freedesktop `FileManager1.ShowItems` D-Bus call,
+falling back to `xdg-open` on the folder.
+
+`puppy open <id> --file` (and `O` in the dashboard) opens a *finished* download
+with its default app instead. Opening a program that way would run it, so puppy
+refuses executables, installers, scripts and shortcuts (`.exe`, `.msi`, `.app`,
+`.pkg`, `.sh`, `.desktop`, `.AppImage`, `.lnk`, `.jar`, … and, on Linux and macOS,
+any file with an execute bit); show those in their folder and decide there. The
+check is a seatbelt, not a sandbox: a malicious document can still attack its viewer.
 
 `-H`, `--cookie` and `--referer` are sent to the URL you give and to redirect
 targets on the same origin (scheme, host and port). A redirect to another origin

@@ -49,6 +49,11 @@ first. Config is read when the daemon starts, so run `puppy stop` and let the ne
 command restart it. `PUPPY_NO_NOTIFY=1` turns popups off for a daemon. A headless
 box or SSH session without a notification server simply shows none.
 
+On Linux and the BSDs, a "finished" popup has an **Open folder** button (clicking
+the popup does the same): it shows the file selected in the file manager, or the
+folder a group of downloads shares. macOS and Windows popups have no button; use
+`o` in the dashboard or `puppy open <id>`.
+
 Updates are checked on GitHub and installed when puppy is idle:
 
 ```toml

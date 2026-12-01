@@ -47,6 +47,8 @@ const HELP: &[(&str, &str)] = &[
     ("l", "speed limit for the selection"),
     ("c", "choose a torrent's files"),
     ("s", "seeding: ratio and time limits"),
+    ("o", "open its folder (none selected: the download folder)"),
+    ("O", "open a finished file (never a program)"),
     ("", "File picker"),
     ("Space, click", "toggle a file or folder"),
     ("a, n", "all / none (only the shown files when filtering)"),

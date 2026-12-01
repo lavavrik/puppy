@@ -159,6 +159,24 @@ impl DaemonApi for ClientApi {
                 .map(|()| None)
                 .map_err(|e| CmdError::Failed(e.to_string()));
         }
+        if let Cmd::Reveal { path, fallback } = cmd {
+            // Local work: no daemon needed. Blocking (a D-Bus call), so off the runtime.
+            return tokio::task::spawn_blocking(move || {
+                use puppy_core::reveal::{resolve, reveal};
+                resolve(path.as_deref(), fallback.as_deref()).and_then(|t| reveal(&t))
+            })
+            .await
+            .map_err(|e| CmdError::Failed(e.to_string()))?
+            .map(|()| None)
+            .map_err(|e| CmdError::Failed(e.to_string()));
+        }
+        if let Cmd::OpenFile(path) = cmd {
+            return tokio::task::spawn_blocking(move || puppy_core::reveal::open_file(&path))
+                .await
+                .map_err(|e| CmdError::Failed(e.to_string()))?
+                .map(|()| None)
+                .map_err(|e| CmdError::Failed(e.to_string()));
+        }
         let client = self.client()?;
         let request = match cmd {
             Cmd::AddMetalink {
@@ -226,7 +244,11 @@ impl DaemonApi for ClientApi {
                     Err(e) => Err(call_error(e)),
                 };
             }
-            Cmd::RestartDaemon | Cmd::Reexec | Cmd::Quit => return Ok(None),
+            Cmd::RestartDaemon
+            | Cmd::Reexec
+            | Cmd::Reveal { .. }
+            | Cmd::OpenFile(_)
+            | Cmd::Quit => return Ok(None),
         };
         client.call(request).await.map(|_| None).map_err(call_error)
     }

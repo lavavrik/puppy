@@ -48,7 +48,8 @@ Early development (v0.2.1). What works today:
   [Torrents](docs/torrents.md).
 - **Command line**: scriptable subcommands (`puppy add`, `ls`, `wait`, …) with
   `--json` output. See [Command line](#command-line).
-- **Desktop notifications** when downloads finish or fail.
+- **Desktop notifications** when downloads finish or fail (with an "Open folder"
+  button on Linux).
 - **Browser extension** for Chrome-family browsers that hands their downloads
   to puppy. See [Browser downloads](#browser-downloads).
 
@@ -212,6 +213,8 @@ the dashboard only disconnects; the daemon and its downloads keep running.
 | `l`                               | Speed limit for the selected download |
 | `c`                               | Choose a torrent's files (when it waits in `choosing`) |
 | `s`                               | Seeding ratio / time for a torrent |
+| `o`                               | Open the download's folder, file selected (nothing selected: the download folder) |
+| `O`                               | Open a finished file with its default app (programs, installers and scripts are refused) |
 | `L`                               | Global speed limits |
 | `+` / `-`                         | Raise / lower the number of active downloads |
 | `Shift+↑` / `Shift+↓` (`K` / `J`) | Move in the queue |
@@ -237,6 +240,8 @@ puppy add --mirror URL2 URL                 # one file from several places at on
 puppy add --files 1,3-5 T                   # torrent: only these files
 puppy ls                                    # table of downloads
 puppy info 3                                # everything about download 3
+puppy open 3                                # show it in the file manager (no id: the download folder)
+puppy open 3 --file                         # open the finished file itself (never a program)
 puppy pause 3 4                             # pause (ids, or `all`); `resume` likewise
 puppy rm 3 --delete-files                   # remove, and delete its files
 puppy limit --global --down 5M              # global speed limit
