@@ -119,7 +119,7 @@ pub(crate) fn parse_torrent(bytes: &[u8]) -> Result<TorrentInfo, EngineError> {
         .then(|| {
             info.iter_file_details()
                 .next()
-                .map(|f| disk_path(&f.filename.to_pathbuf()))
+                .map(|f| disk_path(f.filename.iter_components()))
         })
         .flatten();
     let mut files = Vec::new();
@@ -129,7 +129,7 @@ pub(crate) fn parse_torrent(bytes: &[u8]) -> Result<TorrentInfo, EngineError> {
         if f.attrs().padding {
             continue;
         }
-        files.push(disk_path(&f.filename.to_pathbuf()));
+        files.push(disk_path(f.filename.iter_components()));
         sizes.push(f.len);
         lib_index.push(i);
     }
@@ -237,14 +237,14 @@ pub(crate) fn disk_component(c: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// `path` (relative, as in the torrent) with each component made safe by
-/// [`disk_component`]. Non-UTF-8 components are kept as they are.
-pub(crate) fn disk_path(path: &Path) -> PathBuf {
-    path.iter()
-        .map(|c| match c.to_str() {
-            Some(s) => std::ffi::OsString::from(&*disk_component(s)),
-            None => c.to_owned(),
-        })
+/// The relative path a torrent file with path `components` (as in the torrent) is
+/// written at, each component made safe by [`disk_component`]. Built from the
+/// components, never by parsing a joined path: on Windows `C:evil` would parse as a
+/// drive prefix.
+pub(crate) fn disk_path<S: AsRef<str>>(components: impl IntoIterator<Item = S>) -> PathBuf {
+    components
+        .into_iter()
+        .map(|c| disk_component(c.as_ref()).into_owned())
         .collect()
 }
 
@@ -666,7 +666,7 @@ mod tests {
             );
         }
         assert_eq!(
-            disk_path(Path::new("Pack: Vol 1/con.wav")),
+            disk_path(["Pack: Vol 1", "con.wav"]),
             Path::new("Pack_ Vol 1/_con.wav")
         );
     }
