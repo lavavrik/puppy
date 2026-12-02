@@ -356,13 +356,24 @@ async fn ratio_cumulative_across_restart() {
     let added = add(&first, 1, torrent_req(root.path(), &seeder, None)).await;
     wait(&first, 1, "seeding", is_seeding).await;
 
-    // Part of the target in the first run.
-    let leecher = Leecher::start(&seeder.torrent_bytes, first.listen_addr().unwrap(), None).await;
+    // Part of the target in the first run. The leecher takes at most `RUN1_BPS`, so
+    // after the wait the target (192 KiB) is still seconds away: shutting down on a
+    // slow runner cannot cross it (it did on Windows when only puppy's budget, a
+    // bucket that allows bursts, held the upload back).
+    const RUN1_BPS: u32 = 32 * KIB as u32;
+    let leecher = Leecher::start(
+        &seeder.torrent_bytes,
+        first.listen_addr().unwrap(),
+        Some(RUN1_BPS),
+    )
+    .await;
     let st = wait(&first, 1, "some upload", |s| {
-        matches!(s.state, DownloadState::Seeding { uploaded, .. } if uploaded >= 96 * KIB as u64)
+        matches!(s.state, DownloadState::Seeding { uploaded, .. } if uploaded >= 48 * KIB as u64)
     })
     .await;
     let before = seeding(&st.state).0;
+    // Stop asking for more before the shutdown, then drop it.
+    leecher.session.pause(&leecher.handle).await.unwrap();
     drop(leecher);
     first.shutdown().await;
     drop(first);

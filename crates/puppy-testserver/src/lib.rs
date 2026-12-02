@@ -9,7 +9,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -64,6 +64,9 @@ pub struct ServerCfg {
     pub fail_status: Option<u16>,
     /// Where `/away` redirects (an absolute URL, e.g. another server: a different origin).
     pub redirect_to: Option<String>,
+    /// Bodies being sent stop between chunks while this is set (their connections stay
+    /// open) and go on when it is cleared: the server "freezes" without failing.
+    pub hold_bodies: bool,
 }
 
 impl Default for ServerCfg {
@@ -87,6 +90,7 @@ impl Default for ServerCfg {
             slow_bytes_per_sec: None,
             fail_status: None,
             redirect_to: None,
+            hold_bodies: false,
         }
     }
 }
@@ -95,6 +99,8 @@ struct Shared {
     cfg: Mutex<ServerCfg>,
     version: AtomicU32,
     fail_used: AtomicBool,
+    /// GET bodies being sent now (counted until their stream is dropped).
+    active_bodies: AtomicUsize,
     get_503_used: AtomicBool,
     /// Every request's path and headers, in order.
     requests: Mutex<Vec<(String, HeaderMap)>>,
@@ -125,6 +131,7 @@ impl TestServer {
             cfg: Mutex::new(cfg),
             version: AtomicU32::new(0),
             fail_used: AtomicBool::new(false),
+            active_bodies: AtomicUsize::new(0),
             get_503_used: AtomicBool::new(false),
             requests: Mutex::new(Vec::new()),
             range_requests: Mutex::new(0),
@@ -153,6 +160,12 @@ impl TestServer {
     /// Changes the body, ETag and Last-Modified.
     pub fn set_version(&self, v: u32) {
         self.shared.version.store(v, Ordering::SeqCst);
+    }
+
+    /// GET bodies being sent now: started and neither finished nor aborted. After
+    /// `fail_status` is set this reaches 0 once every running body has been cut off.
+    pub fn active_bodies(&self) -> usize {
+        self.shared.active_bodies.load(Ordering::SeqCst)
     }
 
     /// Number of GET requests that carried a Range header.
@@ -430,6 +443,22 @@ async fn handle(State(sh): State<Arc<Shared>>, req: Request) -> Response {
         .unwrap()
 }
 
+/// Keeps `Shared::active_bodies` up to date for one body stream.
+struct BodyGuard(Arc<Shared>);
+
+impl BodyGuard {
+    fn new(sh: Arc<Shared>) -> Self {
+        sh.active_bodies.fetch_add(1, Ordering::SeqCst);
+        Self(sh)
+    }
+}
+
+impl Drop for BodyGuard {
+    fn drop(&mut self) {
+        self.0.active_bodies.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn body_stream(
     sh: Arc<Shared>,
     start: u64,
@@ -439,11 +468,17 @@ fn body_stream(
     fail_at: Option<u64>,
 ) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> {
     const CHUNK: u64 = 16 * 1024;
+    // Counts this body in `active_bodies` for as long as the stream lives.
+    let guard = Arc::new(BodyGuard::new(sh.clone()));
     futures_util::stream::unfold((0u64, false), move |(sent, done)| {
         let sh = sh.clone();
+        let _guard = guard.clone();
         async move {
             if done || sent >= len {
                 return None;
+            }
+            while sh.cfg.lock().unwrap().hold_bodies {
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
             if sh.cfg.lock().unwrap().fail_status.is_some() {
                 let err = std::io::Error::new(std::io::ErrorKind::ConnectionReset, "server down");
