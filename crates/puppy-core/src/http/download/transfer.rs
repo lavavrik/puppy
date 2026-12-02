@@ -556,7 +556,7 @@ impl Inner {
                 if redirected
                     && !m.is_dropped()
                     && !m.busy
-                    && !m.reresolved_at.is_some_and(|at| got <= at)
+                    && m.reresolved_at.is_none_or(|at| got > at)
                 {
                     m.busy = true;
                     m.reresolved_at = Some(got);

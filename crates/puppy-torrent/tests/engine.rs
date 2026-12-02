@@ -582,10 +582,12 @@ async fn magnet_without_any_peer_source_fails_permanently() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn magnet_with_unsafe_file_names_is_refused_before_writing() {
-    // A seeder serving a torrent with a file named like a Windows device: the magnet's
-    // metadata is fetched, checked and refused before anything is written.
-    let seeder = Seeder::start(&[("dir/con.txt", 20 * KIB), ("dir/ok.bin", 20 * KIB)]).await;
+async fn magnet_with_unsafe_file_names_is_written_under_safe_names() {
+    // A seeder serving a torrent with a file named like a Windows device: the download
+    // goes ahead, that file written as `_con.txt` (librqbit's storage sees the renamed
+    // paths; see `storage`).
+    let files = [("dir/con.txt", 20 * KIB), ("dir/ok.bin", 20 * KIB)];
+    let seeder = Seeder::start(&files).await;
     let env = Env::new(vec![seeder.addr]).await;
     let added = env
         .add(
@@ -597,17 +599,22 @@ async fn magnet_with_unsafe_file_names_is_refused_before_writing() {
         .await
         .unwrap();
     let st = env
-        .wait(1, "failed", |s| {
-            matches!(s.state, DownloadState::Failed { .. })
-        })
+        .wait(1, "completed", |s| s.state == DownloadState::Completed)
         .await;
-    assert!(
-        matches!(&st.state, DownloadState::Failed { transient: false, reason }
-            if reason.starts_with("unsafe file name in torrent")),
-        "{st:?}"
+    let total = files.iter().map(|f| f.1 as u64).sum::<u64>();
+    assert_eq!(st.done_bytes, total, "{st:?}");
+    let dir = added.path.join("dir");
+    assert_eq!(
+        std::fs::read(dir.join("_con.txt")).unwrap(),
+        support::content("dir/con.txt", 20 * KIB)
     );
-    assert!(!added.path.exists(), "files written for a refused torrent");
+    assert_eq!(
+        std::fs::read(dir.join("ok.bin")).unwrap(),
+        support::content("dir/ok.bin", 20 * KIB)
+    );
+    // Deleting the download deletes the renamed file too.
     env.engine.remove(1, true).await.unwrap();
+    assert!(!dir.join("_con.txt").exists());
 }
 
 /// Starts a raw librqbit leecher of the seeder's torrent whose only peer is `peer`.
@@ -703,53 +710,70 @@ async fn unknown_ids_are_not_found() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn unsafe_file_names_are_refused_on_every_os() {
+async fn unsafe_file_names_are_renamed_on_every_os() {
     let env = Env::new(Vec::new()).await;
-    // Sanity: the crafted format itself is accepted.
-    let ok = support::craft_torrent("fine", 0, Some(&[(&["dir", "a.bin"], 100)]));
-    let ok_path = env.dir.path().join("ok.torrent");
-    std::fs::write(&ok_path, ok).unwrap();
-    env.add(1, env.req(Source::TorrentFile { path: ok_path }))
-        .await
-        .expect("a well-formed crafted torrent is accepted");
-    env.engine.remove(1, true).await.unwrap();
-
-    let cases: [(&str, Vec<u8>); 5] = [
+    // Accepted, each listed (and placed) under its safe name.
+    let cases: [(&str, Vec<u8>, &str); 5] = [
         (
             "drive prefix",
             support::craft_torrent("x", 0, Some(&[(&["C:evil"], 10)])),
+            "C_evil",
         ),
         (
             "device name",
             support::craft_torrent("x", 0, Some(&[(&["sub", "con.txt"], 10)])),
+            "sub/_con.txt",
         ),
         (
             "stream",
-            support::craft_torrent("x", 0, Some(&[(&["a:b"], 10)])),
+            support::craft_torrent("x", 0, Some(&[(&["Pack: Vol 1", "a:b"], 10)])),
+            "Pack_ Vol 1/a_b",
         ),
         (
             "single-file drive prefix",
             support::craft_torrent("C:evil", 10, None),
+            "C_evil",
         ),
         (
             "single-file device name",
             support::craft_torrent("NUL", 10, None),
+            "_NUL",
         ),
     ];
-    for (i, (what, bytes)) in cases.into_iter().enumerate() {
+    for (i, (what, bytes, safe)) in cases.into_iter().enumerate() {
         let id = 10 + i as DownloadId;
         let path = env.dir.path().join(format!("{i}.torrent"));
         std::fs::write(&path, bytes).unwrap();
-        match env.add(id, env.req(Source::TorrentFile { path })).await {
-            Err(EngineError::Invalid(m)) => {
-                assert!(m.starts_with("unsafe file name in torrent"), "{what}: {m}")
-            }
-            other => panic!("{what}: accepted: {other:?}"),
+        let added = env
+            .add(id, env.req(Source::TorrentFile { path }))
+            .await
+            .unwrap_or_else(|e| panic!("{what}: refused: {e}"));
+        let files = env
+            .engine
+            .list_files(id)
+            .await
+            .expect("a torrent's files are listed");
+        assert_eq!(files.len(), 1, "{what}");
+        assert_eq!(files[0].path, safe, "{what}");
+        if what.starts_with("single-file") {
+            assert_eq!(added.path, env.out().join(safe), "{what}");
         }
-        assert!(env.engine.status(id).is_none());
-        assert!(!env.stored(id).exists());
+        env.engine.remove(id, true).await.unwrap();
     }
-    assert!(!env.dir.path().join("C:evil").exists());
+    assert!(!env.out().join("C:evil").exists());
+
+    // Two files that would land on the same path once renamed: refused.
+    let bytes = support::craft_torrent("x", 0, Some(&[(&["a:b"], 10), (&["a_b"], 10)]));
+    let path = env.dir.path().join("clash.torrent");
+    std::fs::write(&path, bytes).unwrap();
+    match env.add(30, env.req(Source::TorrentFile { path })).await {
+        Err(EngineError::Invalid(m)) => {
+            assert!(m.starts_with("unsafe file name in torrent"), "{m}")
+        }
+        other => panic!("accepted: {other:?}"),
+    }
+    assert!(env.engine.status(30).is_none());
+    assert!(!env.stored(30).exists());
 }
 
 /// Asserts each path still holds the user's own data.

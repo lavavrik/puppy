@@ -119,7 +119,7 @@ pub(crate) fn parse_torrent(bytes: &[u8]) -> Result<TorrentInfo, EngineError> {
         .then(|| {
             info.iter_file_details()
                 .next()
-                .map(|f| f.filename.to_pathbuf())
+                .map(|f| disk_path(&f.filename.to_pathbuf()))
         })
         .flatten();
     let mut files = Vec::new();
@@ -129,7 +129,7 @@ pub(crate) fn parse_torrent(bytes: &[u8]) -> Result<TorrentInfo, EngineError> {
         if f.attrs().padding {
             continue;
         }
-        files.push(f.filename.to_pathbuf());
+        files.push(disk_path(&f.filename.to_pathbuf()));
         sizes.push(f.len);
         lib_index.push(i);
     }
@@ -148,31 +148,52 @@ pub(crate) fn parse_torrent(bytes: &[u8]) -> Result<TorrentInfo, EngineError> {
     })
 }
 
-/// Refuses file paths that are unsafe on any OS puppy supports, beyond what librqbit's
-/// `validate()` checks (`..`, separators, empty names): every component of every file
-/// path must be one plain name with no `:` (Windows drive prefix such as `C:evil`, which
-/// replaces the base dir when joined; NTFS alternate data streams), no control
-/// characters, no trailing dot or space (Windows drops them, so `a.` would be `a`), and
-/// no Windows device name (`con.txt`, `NUL`, `CONIN$`, `COM1`, `COM¹`...). Applied on every
-/// platform, so a torrent behaves the same everywhere.
+/// Checks a torrent's file paths beyond what librqbit's `validate()` does (`..`,
+/// separators, empty names). A component that is not a plain name (empty, `.`, `..`,
+/// a path separator) refuses the torrent. A component that is a plain name but unsafe
+/// on some OS puppy supports is not refused: it is written under another name (see
+/// [`disk_component`]), so `a: b` lands as `a_ b`. The torrent is refused only if two
+/// files would then land on the same path. Applied on every platform, so a torrent
+/// behaves the same everywhere.
 pub(crate) fn validate_layout<B: AsRef<[u8]>>(
     info: &ValidatedTorrentMetaV1Info<B>,
 ) -> Result<(), EngineError> {
+    // Each file's safe path, case-folded (macOS and Windows ignore case), and whether it
+    // was renamed. Only a clash involving a renamed file refuses the torrent: one
+    // already in the torrent is the torrent's own (as before renaming existed).
+    let mut seen = std::collections::HashMap::<String, bool>::new();
     for file in info.iter_file_details() {
+        let shown = || file.filename.to_vec().join("/");
+        let mut disk = PathBuf::new();
+        let mut renamed = false;
         for component in file.filename.iter_components() {
-            if let Some(why) = unsafe_component(&component) {
+            if let Some(why) = rejected_component(&component) {
                 return Err(EngineError::Invalid(format!(
                     "unsafe file name in torrent: {:?} ({why})",
-                    file.filename.to_vec().join("/")
+                    shown()
                 )));
             }
+            let safe = disk_component(&component);
+            renamed |= matches!(safe, std::borrow::Cow::Owned(_));
+            disk.push(&*safe);
+        }
+        let key = disk.to_string_lossy().to_lowercase();
+        if let Some(other_renamed) = seen.insert(key, renamed)
+            && (renamed || other_renamed)
+        {
+            return Err(EngineError::Invalid(format!(
+                "unsafe file name in torrent: {:?} (another file has the same name once \
+                 made safe: {})",
+                shown(),
+                disk.display()
+            )));
         }
     }
     Ok(())
 }
 
-/// Why `c` is not a safe file name component, if it is not.
-fn unsafe_component(c: &str) -> Option<&'static str> {
+/// Why `c` cannot be a file name component at all (no renaming makes it one), if so.
+fn rejected_component(c: &str) -> Option<&'static str> {
     use std::path::Component;
     if c.is_empty() || c == "." || c == ".." {
         return Some("empty or relative component");
@@ -180,19 +201,8 @@ fn unsafe_component(c: &str) -> Option<&'static str> {
     if c.contains(['/', '\\']) {
         return Some("path separator");
     }
-    if c.contains(':') {
-        return Some("':' (drive prefix or alternate data stream)");
-    }
-    if c.chars().any(char::is_control) {
-        return Some("control character");
-    }
-    if c.ends_with(['.', ' ']) {
-        return Some("trailing dot or space");
-    }
-    if is_reserved_windows_name(c) {
-        return Some("reserved Windows device name");
-    }
-    let mut parts = Path::new(c).components();
+    let safe = disk_component(c);
+    let mut parts = Path::new(&*safe).components();
     if !matches!(
         (parts.next(), parts.next()),
         (Some(Component::Normal(_)), None)
@@ -200,6 +210,42 @@ fn unsafe_component(c: &str) -> Option<&'static str> {
         return Some("not a plain name");
     }
     None
+}
+
+/// Whether the plain name `c` must be written under another name: unsafe on some OS
+/// puppy supports. `:` (a Windows drive prefix such as `C:evil` replaces the base dir
+/// when joined; NTFS alternate data streams), other characters Windows refuses
+/// (`<>"|?*`), control characters, a trailing dot or space (Windows drops them, so `a.`
+/// would be `a`), a Windows device name (`con.txt`, `NUL`, `CONIN$`, `COM1`, `COM¹`...).
+fn needs_rename(c: &str) -> bool {
+    c.contains([':', '<', '>', '"', '|', '?', '*'])
+        || c.chars().any(char::is_control)
+        || c.ends_with(['.', ' '])
+        || is_reserved_windows_name(c)
+}
+
+/// The name a torrent's file name component `c` is written under: `c` itself when it
+/// is safe everywhere, else [`sanitize_filename`] of it (`:` and the other refused
+/// characters become `_`, control characters and trailing dots/spaces go, a device name
+/// gets a leading `_`). Every path puppy or librqbit touches goes through this (see
+/// [`disk_path`]), so both agree on where each file is.
+pub(crate) fn disk_component(c: &str) -> std::borrow::Cow<'_, str> {
+    if needs_rename(c) {
+        std::borrow::Cow::Owned(sanitize_filename(c))
+    } else {
+        std::borrow::Cow::Borrowed(c)
+    }
+}
+
+/// `path` (relative, as in the torrent) with each component made safe by
+/// [`disk_component`]. Non-UTF-8 components are kept as they are.
+pub(crate) fn disk_path(path: &Path) -> PathBuf {
+    path.iter()
+        .map(|c| match c.to_str() {
+            Some(s) => std::ffi::OsString::from(&*disk_component(s)),
+            None => c.to_owned(),
+        })
+        .collect()
 }
 
 /// Reads a `.torrent` file (at most [`MAX_TORRENT_FILE`] bytes).
@@ -572,41 +618,57 @@ mod tests {
     }
 
     #[test]
-    fn unsafe_components() {
-        for bad in [
-            "C:evil",
-            "a:b",
-            "con.txt",
-            "CON",
-            "nul",
-            "com1.log",
-            "LPT9",
-            "a\u{1}b",
-            "",
-            ".",
-            "..",
-            "a/b",
-            "a\\b",
-            "trailing.",
-            "trailing ",
-            "CONIN$",
-            "conout$.txt",
-            "COM\u{b9}",
-            "lpt\u{b2}.bin",
-            "LPT\u{b3}",
+    fn rejected_components() {
+        for bad in ["", ".", "..", "a/b", "a\\b"] {
+            assert!(rejected_component(bad).is_some(), "{bad:?} accepted");
+        }
+        // Unsafe plain names are renamed, not refused.
+        for ok in ["C:evil", "a:b", "con.txt", "trailing.", "...", "a.bin"] {
+            assert_eq!(rejected_component(ok), None, "{ok:?} refused");
+        }
+    }
+
+    #[test]
+    fn unsafe_names_are_renamed() {
+        for (bad, safe) in [
+            ("C:evil", "C_evil"),
+            ("a:b", "a_b"),
+            ("SIGNUM: Sci-fi Pack", "SIGNUM_ Sci-fi Pack"),
+            ("con.txt", "_con.txt"),
+            ("CON", "_CON"),
+            ("nul", "_nul"),
+            ("com1.log", "_com1.log"),
+            ("LPT9", "_LPT9"),
+            ("a\u{1}b", "ab"),
+            ("trailing.", "trailing"),
+            ("trailing ", "trailing"),
+            ("...", "download"),
+            ("CONIN$", "_CONIN$"),
+            ("conout$.txt", "_conout$.txt"),
+            ("COM\u{b9}", "_COM\u{b9}"),
+            ("lpt\u{b2}.bin", "_lpt\u{b2}.bin"),
+            ("what?", "what_"),
         ] {
-            assert!(unsafe_component(bad).is_some(), "{bad:?} accepted");
+            assert_eq!(disk_component(bad), safe, "{bad:?}");
         }
         for ok in [
             "a.bin",
             "console.txt",
             "com10",
             ".hidden",
+            " leading space",
             "Some Show S01",
             "файл",
         ] {
-            assert_eq!(unsafe_component(ok), None, "{ok:?} refused");
+            assert!(
+                matches!(disk_component(ok), std::borrow::Cow::Borrowed(_)),
+                "{ok:?} renamed"
+            );
         }
+        assert_eq!(
+            disk_path(Path::new("Pack: Vol 1/con.wav")),
+            Path::new("Pack_ Vol 1/_con.wav")
+        );
     }
 
     fn info(name: &str, single: bool) -> TorrentInfo {

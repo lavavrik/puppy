@@ -12,6 +12,15 @@ is taken goes into a folder of its own (`file.iso (1)/file.iso`). The torrent
 engine starts (and opens its ports) only once the first torrent is added.
 Things to know about v1:
 
+- **File names**: a name in the torrent that is unsafe on some OS is written
+  under a safe one, the same on every platform: `<>:"|?*` become `_`, control
+  characters and trailing dots and spaces are dropped, and Windows device
+  names (`CON`, `nul.txt`, `COM1`, …) get a leading `_`. So
+  `SIGNUM: Sci-fi Pack/` lands as `SIGNUM_ Sci-fi Pack/`, and the file list
+  shows the names as written. A torrent is refused only if a name cannot be a
+  file name at all (empty, `.`, `..`, a path separator), or if a renamed file
+  would land on another file's path (ignoring case).
+
 - **Seeding**: a finished torrent seeds (state `seeding`) until `seed_ratio`
   or `seed_time` is reached, then shows as completed. Seeding torrents never
   occupy one of the `max_active` download slots.

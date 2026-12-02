@@ -2404,6 +2404,8 @@ impl SessionPlan {
                 ..Default::default()
             }),
             cancellation_token: Some(cancel.clone()),
+            // Unsafe file names (`a: b`) are written under safe ones (see `storage`).
+            default_storage_factory: Some(crate::storage::factory()),
             ..Default::default()
         };
         match Session::new_with_opts(self.default_dir.clone(), session_opts).await {

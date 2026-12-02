@@ -691,8 +691,8 @@ impl Write for LogFile {
 /// and trace output dumps protocol messages, login ones among them.
 fn not_secret() -> tracing_subscriber::filter::FilterFn<fn(&tracing::Metadata<'_>) -> bool> {
     tracing_subscriber::filter::filter_fn(|m| {
-        !is_secret_target(m.target())
-            && !(is_ssh_target(m.target()) && *m.level() > tracing::Level::WARN)
+        let ssh_noise = is_ssh_target(m.target()) && *m.level() > tracing::Level::WARN;
+        !is_secret_target(m.target()) && !ssh_noise
     })
 }
 

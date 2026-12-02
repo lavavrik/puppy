@@ -8,6 +8,7 @@ mod poll;
 mod seeding;
 mod selection;
 mod source;
+mod storage;
 
 pub use engine::{TorrentEngine, TorrentEngineOptions};
 pub use selection::resolve;
