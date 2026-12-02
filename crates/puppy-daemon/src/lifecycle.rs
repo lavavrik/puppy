@@ -159,6 +159,7 @@ pub async fn run_daemon(opts: DaemonOptions) -> anyhow::Result<RunOutcome> {
         None => Paths::resolve().context("cannot set up the daemon's directories")?,
     };
     init_logging(&paths.log_dir);
+    raise_open_file_limit();
     if let Some(reason) = &opts.update_off_reason {
         warn!("updates are off: {reason}");
     }
@@ -490,6 +491,55 @@ fn acquire_lock(path: &Path) -> anyhow::Result<Option<File>> {
         }
     }
 }
+
+/// Raises this process's soft limit on open files as far as allowed (the hard limit;
+/// on macOS at most `OPEN_MAX`, 10240, when the hard limit is unlimited). librqbit keeps
+/// every file of a torrent open, and macOS starts processes at 256: a torrent of a few
+/// hundred files failed with "Too many open files". Windows has no such limit.
+#[cfg(unix)]
+fn raise_open_file_limit() {
+    // SAFETY: getrlimit/setrlimit only read/write the struct passed.
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+        warn!(
+            "reading the open-file limit: {}",
+            io::Error::last_os_error()
+        );
+        return;
+    }
+    let before = lim.rlim_cur;
+    let mut want = lim.rlim_max;
+    if cfg!(target_os = "macos") && want == libc::RLIM_INFINITY {
+        want = 10240;
+    }
+    if want <= before {
+        return;
+    }
+    let mut set = |cur| {
+        lim.rlim_cur = cur;
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lim) == 0 }
+    };
+    // macOS refuses more than kern.maxfilesperproc; OPEN_MAX always works.
+    if set(want) || (cfg!(target_os = "macos") && want > 10240 && set(10240)) {
+        info!(
+            from = before,
+            to = lim.rlim_cur,
+            "raised the open-file limit"
+        );
+    } else {
+        warn!(
+            limit = before,
+            "raising the open-file limit: {}; torrents with many files may fail",
+            io::Error::last_os_error()
+        );
+    }
+}
+
+#[cfg(not(unix))]
+fn raise_open_file_limit() {}
 
 /// Removes a dead socket left at the Unix socket path, e.g. by a daemon that was
 /// killed. Refuses (without touching it) a socket something is still listening on
