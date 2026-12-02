@@ -742,15 +742,29 @@ async fn primary_changed_on_resume_needs_attention() {
 /// The primary's file changing mid-download needs attention too.
 #[tokio::test]
 async fn primary_changing_mid_download_needs_attention() {
-    let a = server(|c| c.bytes_per_sec = Some(512 * KIB)).await;
-    let b = server(|c| c.bytes_per_sec = Some(512 * KIB)).await;
+    // Slow enough (per response) that the rest of the file takes seconds, not the
+    // moment between seeing the first bytes and freezing the mirror.
+    let a = server(|c| c.bytes_per_sec = Some(128 * KIB)).await;
+    let b = server(|c| c.bytes_per_sec = Some(128 * KIB)).await;
     let dir = tempfile::tempdir().unwrap();
     let (dl, _) = start(request(&a, &[&b], dir.path()), cfg(dir.path())).await;
     wait_status(&dl, |s| s.done_bytes >= 512 * KIB, TIMEOUT).await;
+    // The mirror freezes, so it cannot finish the file before the change is seen (it
+    // did on slow Windows runners). Its connections stay open: it is still in use.
+    b.set_cfg(|c| c.hold_bodies = true);
     a.set_version(1);
-    // Its running responses end, so its next requests carry `If-Range`.
+    // Its running responses (still of the old version) are cut off, so its next
+    // requests carry `If-Range`. Waiting for all of them, not a fixed time: a body
+    // between two throttled chunks only notices at its next chunk.
     a.set_cfg(|c| c.fail_status = Some(503));
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let deadline = Instant::now() + TIMEOUT;
+    while a.active_bodies() > 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the primary's bodies never ended"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     a.set_cfg(|c| c.fail_status = None);
     wait_status(
         &dl,
