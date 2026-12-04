@@ -206,6 +206,24 @@ pub fn to_add_request(m: &AddMsg) -> Result<AddRequest, String> {
     })
 }
 
+/// The URL to fetch as a torrent, when the browser download `m` (made into `req`) is a
+/// `.torrent`: its URL's path ends in `.torrent`, or the browser names the file so
+/// (a `download.php?id=7` sent with `Content-Disposition: attachment;
+/// filename=x.torrent`). The URL is `req`'s, its credentials already moved to basic
+/// auth. What comes back is checked before anything is added (see
+/// [`puppy_torrent::remote`]).
+pub fn torrent_url(m: &AddMsg, req: &AddRequest) -> Option<url::Url> {
+    let Source::Http { url } = &req.source else {
+        return None;
+    };
+    let named = m
+        .filename
+        .as_deref()
+        .and_then(basename)
+        .is_some_and(|n| n.to_ascii_lowercase().ends_with(".torrent"));
+    (named || puppy_torrent::remote::detect(url.as_str()).is_some()).then(|| url.clone())
+}
+
 fn decode(s: &str) -> Result<String, String> {
     percent_decode_str(s)
         .decode_utf8()
@@ -514,6 +532,32 @@ mod tests {
         ] {
             assert_eq!(error_kind(&e), ErrorKind::Unreachable, "{e:?}");
         }
+    }
+
+    #[test]
+    fn torrents_by_url_or_file_name() {
+        let is = |url: &str, filename: Option<&str>| {
+            let m = AddMsg {
+                url: url.into(),
+                filename: filename.map(Into::into),
+                ..AddMsg::default()
+            };
+            torrent_url(&m, &to_add_request(&m).unwrap()).map(|u| u.to_string())
+        };
+        assert_eq!(
+            is("https://u:p@t.example/a.TORRENT?k=1", None).as_deref(),
+            Some("https://t.example/a.TORRENT?k=1")
+        );
+        assert_eq!(
+            is(
+                "https://t.example/get.php?id=7",
+                Some("/home/me/Downloads/x.torrent")
+            )
+            .as_deref(),
+            Some("https://t.example/get.php?id=7")
+        );
+        assert_eq!(is("https://t.example/a.iso", Some("a.iso")), None);
+        assert_eq!(is("https://t.example/a.torrent.html", None), None);
     }
 
     #[test]

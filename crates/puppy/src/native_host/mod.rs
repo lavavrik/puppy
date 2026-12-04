@@ -13,6 +13,8 @@ use anyhow::Context;
 use framing::{FrameError, MAX_OUT, read_frame, write_frame};
 use message::{ErrorKind, HOST_PROTOCOL, Incoming, Outgoing, Reply, cut, error_kind};
 use puppy_client::{Client, ClientError, Paths};
+use puppy_core::config::HttpConfig;
+use puppy_core::types::{FileChoice, RequestContext, Source};
 use puppy_proto::{ErrorCode, Request};
 use std::future::Future;
 use std::path::PathBuf;
@@ -35,14 +37,31 @@ impl Connector for Spawning {
     }
 }
 
+/// How `.torrent` links are fetched (see [`puppy_torrent::remote`]): with the
+/// configuration's HTTP settings (proxy), into puppy's data folder.
+pub struct TorrentFetch {
+    pub http: HttpConfig,
+    pub dir: PathBuf,
+}
+
 /// Serves stdin/stdout until the browser closes stdin.
 pub async fn run() -> Result<(), CliError> {
     let paths = Paths::resolve().context("cannot set up puppy's directories")?;
     let exe = std::env::current_exe().context("cannot find the puppy executable")?;
+    // A broken configuration only loses the proxy here: the host logs nothing, and the
+    // daemon reports the configuration itself.
+    let http = puppy_daemon::Config::load(&paths.config_file())
+        .map(|c| c.http_config())
+        .unwrap_or_default();
+    let fetch = TorrentFetch {
+        http,
+        dir: puppy_torrent::remote::folder(&paths.data_dir),
+    };
     let served = serve(
         tokio::io::stdin(),
         tokio::io::stdout(),
         Spawning { paths, exe },
+        fetch,
     )
     .await;
     // A broken stream is not worth a line in the browser's log: exit 1 quietly.
@@ -52,7 +71,12 @@ pub async fn run() -> Result<(), CliError> {
 /// Answers every request read from `input` with one reply on `output`, until
 /// `input` ends (`Ok`). A message over the size limit is answered `bad_message` and
 /// ends serving with its error, as does a broken stream.
-pub async fn serve<R, W, C>(mut input: R, mut output: W, connector: C) -> Result<(), FrameError>
+pub async fn serve<R, W, C>(
+    mut input: R,
+    mut output: W,
+    connector: C,
+    fetch: TorrentFetch,
+) -> Result<(), FrameError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -61,6 +85,7 @@ where
     let mut host = Host {
         connector,
         client: None,
+        fetch,
     };
     loop {
         let bytes = match read_frame(&mut input).await {
@@ -116,6 +141,7 @@ struct Host<C> {
     /// Reused across messages; dropped after an `unreachable` error so the next
     /// message connects again.
     client: Option<Client>,
+    fetch: TorrentFetch,
 }
 
 impl<C: Connector> Host<C> {
@@ -172,10 +198,30 @@ impl<C: Connector> Host<C> {
                 }
             }
             Incoming::Add(m) => {
-                let req = match message::to_add_request(&m) {
+                let mut req = match message::to_add_request(&m) {
                     Ok(r) => r,
                     Err(why) => return error(Some(id), ErrorKind::Refused, why),
                 };
+                // A `.torrent` is a torrent to add, not a file to save: fetched here
+                // with the browser's cookies (the download is the browser's, signed in),
+                // then given to the daemon as a file. One that cannot be fetched or is
+                // no torrent (a login page) is refused: the browser keeps its download.
+                if let Some(url) = message::torrent_url(&m, &req) {
+                    let f = &self.fetch;
+                    match puppy_torrent::remote::fetch(&f.http, &url, &req.context, &f.dir).await {
+                        Ok(path) => {
+                            req.source = Source::TorrentFile { path };
+                            // The cookies were for the fetch; a torrent has no use for
+                            // them. The browser's file name is the .torrent's own.
+                            req.context = RequestContext::default();
+                            req.filename = None;
+                            // All files, as `puppy add` does: no one may be at the
+                            // dashboard to choose.
+                            req.files = FileChoice::All;
+                        }
+                        Err(why) => return error(Some(id), ErrorKind::Refused, why),
+                    }
+                }
                 // Never retried: the daemon may have added it before a reply was lost.
                 // Nor timed out: the extension has given the download back to the
                 // browser by then, and only a late `accepted` lets it drop one copy;
@@ -283,6 +329,14 @@ mod tests {
             d
         }
 
+        /// Fetching `.torrent` links into this daemon's data folder.
+        fn fetch(&self) -> TorrentFetch {
+            TorrentFetch {
+                http: HttpConfig::default(),
+                dir: puppy_torrent::remote::folder(&self.home.path().join("data")),
+            }
+        }
+
         fn counting(&self) -> Counting {
             Counting {
                 socket: self.socket.clone(),
@@ -359,15 +413,31 @@ mod tests {
         msgs
     }
 
+    /// Where a test that fetches no `.torrent` would keep one.
+    fn no_fetch() -> TorrentFetch {
+        TorrentFetch {
+            http: HttpConfig::default(),
+            dir: std::env::temp_dir().join("puppy-native-host-tests-unused"),
+        }
+    }
+
     /// Feeds raw message bodies to `serve` and returns its replies.
     async fn exchange_raw(connector: impl Connector, bodies: &[Vec<u8>]) -> Vec<Value> {
+        exchange_raw_fetching(connector, no_fetch(), bodies).await
+    }
+
+    async fn exchange_raw_fetching(
+        connector: impl Connector,
+        fetch: TorrentFetch,
+        bodies: &[Vec<u8>],
+    ) -> Vec<Value> {
         let (mut browser, host_in) = tokio::io::duplex(1 << 16);
         for b in bodies {
             browser.write_all(&frame(b)).await.unwrap();
         }
         drop(browser);
         let mut out = Vec::new();
-        tokio::time::timeout(TIMEOUT, serve(host_in, &mut out, connector))
+        tokio::time::timeout(TIMEOUT, serve(host_in, &mut out, connector, fetch))
             .await
             .expect("serve hung")
             .unwrap();
@@ -440,6 +510,58 @@ mod tests {
             let dl = &state["downloads"][0]["request"];
             if dl["context"]["cookies"] == "sid=SECRET" {
                 assert_eq!(dl["output_dir"], Value::Null, "{state}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "never saved: {state}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        d.stop().await;
+    }
+
+    /// A one-file torrent that needs no peer to be added.
+    fn torrent_bytes() -> Vec<u8> {
+        let mut b = b"d4:infod6:lengthi5e4:name5:a.bin12:piece lengthi16384e6:pieces20:".to_vec();
+        b.extend([7u8; 20]);
+        b.extend(b"ee");
+        b
+    }
+
+    /// A `.torrent` link (by URL, or by the file name the browser gives) is fetched with
+    /// the browser's cookies and added as a torrent, which keeps none of them. An error
+    /// page instead is refused, so the browser keeps its download.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn torrent_links_are_added_as_torrents() {
+        use puppy_testserver::{ServerCfg, TestServer};
+        let d = Daemon::start().await;
+        let s = TestServer::start(ServerCfg::default()).await;
+        s.set_doc("/get.php", "application/x-bittorrent", torrent_bytes());
+        s.set_doc("/login.torrent", "text/html", "<html>log in</html>");
+        let mut by_name = add("a1", s.url("/get.php?id=7").as_str());
+        by_name["filename"] = json!("x.torrent");
+        let login = add("a2", s.url("/login.torrent").as_str());
+        let frames: Vec<Vec<u8>> = [by_name, login]
+            .iter()
+            .map(|v| serde_json::to_vec(v).unwrap())
+            .collect();
+        let r = exchange_raw_fetching(d.counting(), d.fetch(), &frames).await;
+        assert_eq!(
+            r[0],
+            json!({"id": "a1", "type": "accepted", "download_id": 1})
+        );
+        assert_eq!(r[1]["code"], "refused", "{r:?}");
+        let why = r[1]["message"].as_str().unwrap();
+        assert!(
+            why.contains("not a torrent file: the server sent text/html"),
+            "{why}"
+        );
+        assert_eq!(s.requests_seen()[0]["cookie"], "sid=SECRET");
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let state = d.state();
+            let dl = &state["downloads"][0]["request"];
+            if dl["source"]["kind"] == "torrent_file" {
+                assert_eq!(dl["context"]["cookies"], Value::Null, "{state}");
+                assert_eq!(state["downloads"].as_array().unwrap().len(), 1, "{state}");
                 break;
             }
             assert!(Instant::now() < deadline, "never saved: {state}");
@@ -609,7 +731,7 @@ mod tests {
     async fn oversized_message_is_answered_then_ends_serving() {
         let input = ((framing::MAX_IN + 1) as u32).to_ne_bytes();
         let mut out = Vec::new();
-        let r = serve(&input[..], &mut out, Failing).await;
+        let r = serve(&input[..], &mut out, Failing, no_fetch()).await;
         assert!(matches!(r, Err(FrameError::TooLarge { .. })), "{r:?}");
         let replies = decode(&out);
         assert_eq!(replies.len(), 1);
@@ -711,7 +833,7 @@ mod tests {
         browser.write_all(&frame(&body)).await.unwrap();
         drop(browser);
         let mut out = Vec::new();
-        let served = serve(host_in, &mut out, Given(Some(client)));
+        let served = serve(host_in, &mut out, Given(Some(client)), no_fetch());
         tokio::time::timeout(Duration::from_secs(300), served)
             .await
             .expect("serve hung")
@@ -733,7 +855,7 @@ mod tests {
         let (browser, host_in) = tokio::io::duplex(64);
         drop(browser);
         let mut out = Vec::new();
-        serve(host_in, &mut out, Failing).await.unwrap();
+        serve(host_in, &mut out, Failing, no_fetch()).await.unwrap();
         assert!(out.is_empty());
     }
 }

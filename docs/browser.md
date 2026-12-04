@@ -16,7 +16,10 @@ so no network port is opened. Firefox is not supported yet.
    it from there every time. The card must
    show the ID `cbfmabianfipnmdcdipmcpaggpejlaeg`.
 3. **What happens.** Every download goes to puppy's download folder, sent with
-   the browser's cookies, referrer and user agent. The browser's own copy is
+   the browser's cookies, referrer and user agent. A `.torrent` (by its URL,
+   or by the file name the browser gives it) is fetched with them instead and
+   added as a torrent, all of its files; if it turns out not to be one (a
+   login page, say), puppy refuses it and the browser keeps the download. The browser's own copy is
    cancelled only after puppy accepted the download, and the browser keeps it
    if puppy does not answer within 10 s. If puppy accepts late, or the browser
    finishes first, puppy removes its own copy and keeps the browser's.

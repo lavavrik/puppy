@@ -21,9 +21,10 @@ Things to know about v1:
   the data directory as `fetched-torrents/<info hash>.torrent`, and add that
   file. An error page instead (a login page, say) is reported and nothing is
   added. Torrent options (`--files`, `--seed-ratio`, …) apply to it;
-  `--checksum` and `--mirror` do not. Links clicked in the browser are not
-  covered yet: the extension saves a `.torrent` like any other file. Fetching
-  happens in the client, as for [metalinks](metalink.md), so a daemon from
+  `--checksum` and `--mirror` do not. A `.torrent` clicked in the browser is
+  handled the same way by the native host, with the browser's cookies, and is
+  recognized by its URL or by the file name the browser gives it (see
+  [Browser downloads](browser.md)). Fetching happens in the client, as for [metalinks](metalink.md), so a daemon from
   before this feature takes the file as it is.
 
 - **File names**: a name in the torrent that is unsafe on some OS is written
