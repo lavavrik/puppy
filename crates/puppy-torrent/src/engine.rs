@@ -894,7 +894,8 @@ impl Shared {
             let Some(e) = map.get_mut(&id) else {
                 continue;
             };
-            if checked && e.writes_seen != Some(phase) {
+            let new_phase = checked && e.writes_seen != Some(phase);
+            if new_phase {
                 e.writes_seen = Some(phase);
                 e.wrote_ns = Some(now);
             }
@@ -906,6 +907,20 @@ impl Shared {
                         Arc::make_mut(c).record.last_write_ns = Some(now);
                     }
                 }
+            }
+            // librqbit counts fetched bytes before it writes them, so a look between the
+            // two dated its last write too early, and a placeholder that got the shared
+            // piece's bytes then looked changed by someone else: it was kept on delete
+            // (seen on Windows CI). Finished means written (and checked), so finishing
+            // after fetching in this run is a write too. A torrent already complete at
+            // its check fetched nothing: a placeholder changed while puppy was not
+            // running is not dated as librqbit's.
+            if new_phase
+                && stats.finished
+                && fetched > 0
+                && let Some(c) = &mut e.selected
+            {
+                Arc::make_mut(c).record.last_write_ns = Some(now);
             }
         }
     }

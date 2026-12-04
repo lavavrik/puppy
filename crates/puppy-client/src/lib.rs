@@ -242,6 +242,19 @@ impl Client {
         &self.daemon_version
     }
 
+    /// Whether something still listens at `name`: a bare connection, no `hello`, at
+    /// most `within`. For waiting until a daemon is gone: a daemon on its way out may
+    /// still take connections without ever answering them, and a full
+    /// [`connect`](Self::connect) would then wait out its whole handshake timeout. A
+    /// connection that does not open in time counts as listening.
+    pub async fn listening(name: &SocketName, within: Duration) -> bool {
+        match timeout(within, connect_stream(name)).await {
+            Ok(Ok(_stream)) => true,
+            Ok(Err(_)) => false,
+            Err(_) => true,
+        }
+    }
+
     /// Stops a daemon that speaks another protocol version (e.g. one left running by
     /// an older `puppy`), at `paths.socket`. Sends `hello` with this client's protocol
     /// and, if the daemon answers `protocol_mismatch`, a `shutdown` on the same

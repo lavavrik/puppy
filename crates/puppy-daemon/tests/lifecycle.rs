@@ -106,12 +106,19 @@ impl Env {
 
     /// Starts a daemon and waits until it accepts connections.
     async fn start(&self, idle_exit: Option<Duration>) -> Daemon {
+        self.start_connected(idle_exit).await.0
+    }
+
+    /// Starts a daemon and returns it with the connection that found it listening
+    /// (not yet greeted). Kept open, it is a client from the moment it was accepted:
+    /// there is no gap in which an idle timer could run out before a client connects.
+    async fn start_connected(&self, idle_exit: Option<Duration>) -> (Daemon, Client) {
         let d = tokio::spawn(run_daemon(self.opts(idle_exit)));
         let deadline = Instant::now() + TIMEOUT;
         loop {
             assert!(!d.is_finished(), "daemon exited early: {:?}", d.await);
-            if self.try_connect().await.is_some() {
-                return d;
+            if let Some(c) = self.try_connect().await {
+                return (d, c);
             }
             assert!(Instant::now() < deadline, "daemon never listened");
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -138,24 +145,7 @@ impl Env {
 
     /// A connected client that has completed the handshake.
     async fn client(&self) -> Client {
-        let mut c = self.try_connect().await.expect("connect");
-        let r = c
-            .request(Request::Hello {
-                client: "test".into(),
-                protocol: PROTOCOL_VERSION,
-                ssh_auth_sock: None,
-            })
-            .await;
-        assert!(
-            matches!(
-                r,
-                Reply::Ok {
-                    data: ReplyData::Hello { .. }
-                }
-            ),
-            "{r:?}"
-        );
-        c
+        hello(self.try_connect().await.expect("connect")).await
     }
 
     fn req(&self, s: &TestServer, name: &str) -> AddRequest {
@@ -251,6 +241,27 @@ impl Client {
 }
 
 /// Waits for the daemon to exit (within `within`) and returns its outcome.
+/// Completes the handshake on a fresh connection.
+async fn hello(mut c: Client) -> Client {
+    let r = c
+        .request(Request::Hello {
+            client: "test".into(),
+            protocol: PROTOCOL_VERSION,
+            ssh_auth_sock: None,
+        })
+        .await;
+    assert!(
+        matches!(
+            r,
+            Reply::Ok {
+                data: ReplyData::Hello { .. }
+            }
+        ),
+        "{r:?}"
+    );
+    c
+}
+
 async fn exited(d: Daemon, within: Duration) -> RunOutcome {
     tokio::time::timeout(within, d)
         .await
@@ -452,23 +463,31 @@ async fn unreadable_state_refuses_to_start() {
     shutdown(&env, d).await;
 }
 
+/// How soon a daemon with a 500 ms idle exit is gone: the idle time, a check interval
+/// (250 ms) and its own shutdown budget (connection drain up to 2 s, torrent session
+/// 3 s, notifications 1 s), with margin. The 2 s this test used to allow was less than
+/// that budget, so a slow (Windows CI) shutdown failed it.
+const IDLE_EXIT_WITHIN: Duration = Duration::from_secs(10);
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn idle_exit_when_no_work_and_no_clients() {
     let env = Env::new();
     let idle = Some(Duration::from_millis(500));
     let d = env.start(idle).await;
-    assert_eq!(exited(d, Duration::from_secs(2)).await, RunOutcome::Exited);
+    assert_eq!(exited(d, IDLE_EXIT_WITHIN).await, RunOutcome::Exited);
     #[cfg(unix)]
     assert!(!env.socket_path().exists(), "socket file removed on exit");
     assert!(env.home.path().join("data/logs/puppyd.log").exists());
 
     // A connected client keeps it alive until it disconnects.
-    let d = env.start(idle).await;
-    let c = env.client().await;
+    // The connection that saw it listening stays open: connecting a second one after
+    // the first closed left `idle` to run out first on slow (Windows CI) runners.
+    let (d, c) = env.start_connected(idle).await;
+    let c = hello(c).await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(!d.is_finished(), "exited while a client was connected");
     drop(c);
-    assert_eq!(exited(d, Duration::from_secs(2)).await, RunOutcome::Exited);
+    assert_eq!(exited(d, IDLE_EXIT_WITHIN).await, RunOutcome::Exited);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -705,12 +705,21 @@ struct LowLimitProgress {
     windows: Vec<u64>,
 }
 
-async fn observe_low_limit(f: impl FnOnce(&mut ServerCfg)) -> LowLimitProgress {
+/// Observes 4 s of a download limited to 32 KiB/s. `None` if the observer itself was
+/// held up (a sample more than [`MAX_LATE`] late): the test's thread, which also runs
+/// the download, was not scheduled, so the observation says nothing about the limiter.
+async fn observe_low_limit(f: &dyn Fn(&mut ServerCfg)) -> Option<LowLimitProgress> {
     const SAMPLE: Duration = Duration::from_millis(50);
     const PER_SECOND: usize = 20;
+    const MAX_LATE: Duration = Duration::from_millis(250);
     let s = server(f).await;
     let dir = tempfile::tempdir().unwrap();
-    let c = cfg(dir.path());
+    // No sidecar flushes while observing: their fsyncs (slow on CI disks) are not what
+    // is measured here.
+    let c = HttpConfig {
+        flush_interval_ms: 60_000,
+        ..cfg(dir.path())
+    };
     let (dl, _) = HttpDownload::start_fresh(
         1,
         request(&s, dir.path()),
@@ -734,8 +743,10 @@ async fn observe_low_limit(f: impl FnOnce(&mut ServerCfg)) -> LowLimitProgress {
     let mut samples = vec![first];
     // An interval rather than repeated sleeps, so late wake-ups do not add up.
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + SAMPLE, SAMPLE);
+    let mut latest = Duration::ZERO;
     for _ in 0..4 * PER_SECOND {
-        tick.tick().await;
+        let due = tick.tick().await;
+        latest = latest.max(due.elapsed());
         let done = dl.status().done_bytes;
         let now = Instant::now();
         if done != last {
@@ -746,14 +757,28 @@ async fn observe_low_limit(f: impl FnOnce(&mut ServerCfg)) -> LowLimitProgress {
     }
     longest_stall = longest_stall.max(Instant::now() - last_change);
     dl.cancel(true).await;
-    LowLimitProgress {
+    if latest > MAX_LATE {
+        eprintln!("observer held up {latest:?}: observing again");
+        return None;
+    }
+    Some(LowLimitProgress {
         total: last - first,
         longest_stall,
         windows: samples
             .windows(PER_SECOND + 1)
             .map(|w| w[PER_SECOND] - w[0])
             .collect(),
+    })
+}
+
+/// [`observe_low_limit`] until an observation is valid (a few tries).
+async fn observe_low_limit_valid(f: impl Fn(&mut ServerCfg)) -> LowLimitProgress {
+    for _ in 0..3 {
+        if let Some(p) = observe_low_limit(&f).await {
+            return p;
+        }
     }
+    panic!("the observer was held up on every try");
 }
 
 /// A low limit gives smooth progress, not stalls followed by bursts of whole network
@@ -764,14 +789,21 @@ async fn observe_low_limit(f: impl FnOnce(&mut ServerCfg)) -> LowLimitProgress {
 /// leave room for one late wake-up on a loaded CI runner (macOS-Intel once showed a whole
 /// sampled second without a grant, while instrumented runs there measured writes under
 /// 1 ms and sidecar fsyncs of a few ms, and never reproduced it), without letting the
-/// stall-then-burst pattern through.
+/// stall-then-burst pattern through. Windows CI once showed a 3 s stall running to the
+/// end of the observation, then only zero windows: the signature of the test's thread
+/// (which runs the download too) not being scheduled, after which the interval catches
+/// up its missed samples at once. Such an observation is taken again (see
+/// [`observe_low_limit`]).
 #[tokio::test]
 async fn low_limit_progresses_smoothly() {
     for (what, p) in [
-        ("segmented", observe_low_limit(|c| c.len = 4 * MIB).await),
+        (
+            "segmented",
+            observe_low_limit_valid(|c| c.len = 4 * MIB).await,
+        ),
         (
             "single stream",
-            observe_low_limit(|c| {
+            observe_low_limit_valid(|c| {
                 c.len = 4 * MIB;
                 c.ranges = false;
             })

@@ -443,7 +443,12 @@ async fn credentials_stay_out_of_the_sidecar_and_status() {
 /// Starts a throttled download, pauses it part-way and drops the engine (as a daemon
 /// restart does). Returns the request and the download's path.
 async fn interrupted(fx: &Fx, path: &str) -> (AddRequest, PathBuf) {
-    fx.s.set_cfg(|c| c.bytes_per_sec = Some(256 * KIB));
+    // The server serves at most half the file until the restart: a throttle alone let
+    // a slow (Windows CI) test thread see the download finish before it could pause.
+    fx.s.set_cfg(|c| {
+        c.bytes_per_sec = Some(256 * KIB);
+        c.hold_after_bytes = Some(512 * KIB);
+    });
     let e = HttpEngine::new(fx.cfg()).unwrap();
     let req = fx.request(fx.s.url(path));
     let added = e
@@ -453,7 +458,10 @@ async fn interrupted(fx: &Fx, path: &str) -> (AddRequest, PathBuf) {
     wait(&e, 1, |st| st.done_bytes > 128 * KIB).await;
     e.pause(1).await.unwrap();
     assert!(e.status(1).unwrap().done_bytes < 1024 * KIB);
-    fx.s.set_cfg(|c| c.bytes_per_sec = None);
+    fx.s.set_cfg(|c| {
+        c.bytes_per_sec = None;
+        c.hold_after_bytes = None;
+    });
     (req, added.path)
 }
 
