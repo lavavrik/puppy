@@ -73,14 +73,15 @@ impl<'a> Env<'a> {
         }
     }
 
-    fn http(&mut self) -> &HttpConfig {
+    /// The configured HTTP settings, for fetching metalinks and `.torrent` URLs.
+    pub fn http(&mut self) -> &HttpConfig {
         let ctx = self.ctx;
         self.http.get_or_insert_with(|| {
             match puppy_daemon::Config::load(&ctx.paths.config_file()) {
                 Ok(c) => c.http_config(),
                 Err(e) => {
                     super::output::err(format_args!(
-                        "puppy: warning: {e}; fetching metalinks without its settings"
+                        "puppy: warning: {e}; fetching without its settings"
                     ));
                     HttpConfig::default()
                 }

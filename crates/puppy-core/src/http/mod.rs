@@ -1,5 +1,6 @@
 //! HTTP download engine building blocks.
 
+pub mod document;
 pub mod download;
 pub mod engine;
 pub mod probe;

@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use puppy_client::{Client, ClientError, Paths};
 use puppy_core::config::HttpConfig;
 use puppy_core::metalink::{self, Location};
-use puppy_core::types::RequestContext;
+use puppy_core::types::{AddRequest, FileChoice, RequestContext, Source};
 use puppy_proto::{DownloadSnapshot, ErrorCode, Event, ReplyData, Request, Settings, UpdateStatus};
 use tokio::sync::{Mutex, mpsc};
 
@@ -65,7 +65,7 @@ pub struct ClientApi {
     client: RwLock<Option<Arc<Client>>>,
     /// Its events, apart from the client so waiting for one never blocks a call.
     events: Mutex<Option<mpsc::Receiver<Event>>>,
-    /// For fetching metalinks (the configured proxy).
+    /// For fetching metalinks and `.torrent` URLs (the configured proxy).
     http: HttpConfig,
 }
 
@@ -187,6 +187,37 @@ impl DaemonApi for ClientApi {
                 return add_metalink(&client, &self.http, &location, output_dir, start_paused)
                     .await
                     .map(|()| None);
+            }
+            Cmd::AddTorrentUrl {
+                url,
+                output_dir,
+                start_paused,
+            } => {
+                let folder = puppy_torrent::remote::folder(&self.paths.data_dir);
+                let path = puppy_torrent::remote::fetch(
+                    &self.http,
+                    &url,
+                    &RequestContext::default(),
+                    &folder,
+                )
+                .await
+                .map_err(CmdError::Failed)?;
+                Request::Add {
+                    request: AddRequest {
+                        source: Source::TorrentFile { path },
+                        output_dir,
+                        filename: None,
+                        context: RequestContext::default(),
+                        // As for a `.torrent` file: ask which files, when there are several.
+                        files: FileChoice::Ask,
+                        seed: None,
+                        checksum: None,
+                        mirrors: Vec::new(),
+                        size: None,
+                    },
+                    start_paused,
+                    limit: None,
+                }
             }
             Cmd::Add {
                 request,

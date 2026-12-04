@@ -118,7 +118,7 @@ fn expand_tilde_with(s: &str, home: Option<&Path>) -> PathBuf {
 
 /// Interprets the add form's source: an http(s), ftp(s) (`ftp`, `ftps`, `ftpes`) or `sftp` URL, a
 /// `magnet:?` link, or an existing
-/// `.torrent` file (made absolute: the daemon has another working directory).
+/// `.torrent` file (a `.torrent` URL is told apart before: see [`AddForm::submit`]) (made absolute: the daemon has another working directory).
 /// Surrounding whitespace and quotes are ignored.
 pub fn parse_source(s: &str) -> Result<Source, String> {
     let s = unquote(s);
@@ -236,6 +236,20 @@ impl AddForm {
             }
             return Some(Cmd::AddMetalink {
                 location,
+                output_dir,
+                start_paused: self.start_paused,
+            });
+        }
+        if let Some(url) = puppy_torrent::remote::detect(unquote(&self.source.value)) {
+            let output_dir = match parse_dir(&self.dir.value) {
+                Ok(d) => d,
+                Err(e) => return self.fail(AddField::Dir, e),
+            };
+            if !unquote(&self.checksum.value).is_empty() {
+                return self.fail(AddField::Checksum, ADD_CHECKSUM_NOT_HTTP.into());
+            }
+            return Some(Cmd::AddTorrentUrl {
+                url,
                 output_dir,
                 start_paused: self.start_paused,
             });
@@ -642,6 +656,26 @@ mod tests {
         // Not a metalink: an ordinary URL download.
         let mut f = AddForm::with_source("https://x.org/a.iso");
         assert!(matches!(f.submit(), Some(Cmd::Add { .. })));
+    }
+
+    /// A `.torrent` URL submits `AddTorrentUrl` (fetched, then added as a torrent), not
+    /// a download of the file; a checksum does not go with one.
+    #[test]
+    fn add_torrent_urls() {
+        let mut f = AddForm::with_source(" 'https://x.org/dl/A.Torrent?key=1' ");
+        f.start_paused = true;
+        match f.submit() {
+            Some(Cmd::AddTorrentUrl {
+                url,
+                output_dir: None,
+                start_paused: true,
+            }) => assert_eq!(url.as_str(), "https://x.org/dl/A.Torrent?key=1"),
+            other => panic!("{other:?}"),
+        }
+        f.checksum = TextInput::with_value("sha-256=00");
+        assert_eq!(f.submit(), None);
+        assert_eq!(f.error.as_deref(), Some(ADD_CHECKSUM_NOT_HTTP));
+        assert_eq!(f.error_on, AddField::Checksum);
     }
 
     #[test]

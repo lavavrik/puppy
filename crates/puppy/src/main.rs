@@ -91,8 +91,9 @@ enum Command {
     /// Add downloads from URLs, magnet links, .torrent files or metalinks (`-` reads them
     /// from stdin, `-i` from an input file).
     Add {
-        /// URLs, magnet links, .torrent or .meta4/.metalink paths or URLs; `-` reads one
-        /// per line from stdin.
+        /// URLs, magnet links, .torrent or .meta4/.metalink paths or URLs (an http(s) URL
+        /// ending in .torrent is fetched and added as a torrent); `-` reads one per line
+        /// from stdin.
         #[arg(required_unless_present = "input_file", value_name = "SOURCE")]
         sources: Vec<String>,
         /// Read downloads from an input file (`-`: stdin): one URI per

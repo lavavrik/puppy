@@ -232,7 +232,7 @@ The footer shows the keys that apply to the current selection.
 Every command talks to the daemon, starting one if none runs (except `stop`).
 
 ```sh
-puppy add https://example.com/a.iso         # a URL (HTTP(S), FTP(S), SFTP), magnet link or .torrent path
+puppy add https://example.com/a.iso         # a URL (HTTP(S), FTP(S), SFTP), magnet link or .torrent path or URL
 puppy add -o ~/isos --limit 2M URL1 URL2    # into a folder, at most 2 MiB/s each
 puppy add -i list.txt                       # many downloads from an input file
 puppy add --checksum sha-256=9f86d0… URL    # check the finished file

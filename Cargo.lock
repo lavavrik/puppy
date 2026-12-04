@@ -3840,6 +3840,7 @@ dependencies = [
  "puppy-daemon",
  "puppy-proto",
  "puppy-testserver",
+ "puppy-torrent",
  "puppy-tui",
  "serde",
  "serde_json",
@@ -4000,6 +4001,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -4017,6 +4019,7 @@ dependencies = [
  "puppy-daemon",
  "puppy-proto",
  "puppy-testserver",
+ "puppy-torrent",
  "ratatui",
  "serde",
  "tempfile",
