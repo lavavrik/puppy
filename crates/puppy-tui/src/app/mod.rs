@@ -282,6 +282,13 @@ pub enum Cmd {
         output_dir: Option<std::path::PathBuf>,
         start_paused: bool,
     },
+    /// Fetch the `.torrent` at `url` and add it as a torrent (see
+    /// `puppy_torrent::remote`), asking which files when it has several.
+    AddTorrentUrl {
+        url: url::Url,
+        output_dir: Option<std::path::PathBuf>,
+        start_paused: bool,
+    },
     Pause(DownloadId),
     Resume(DownloadId),
     Remove {

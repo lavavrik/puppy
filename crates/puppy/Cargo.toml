@@ -17,6 +17,7 @@ puppy-client = { path = "../puppy-client" }
 puppy-core = { path = "../puppy-core" }
 puppy-daemon = { path = "../puppy-daemon" }
 puppy-proto = { path = "../puppy-proto" }
+puppy-torrent = { path = "../puppy-torrent" }
 puppy-tui = { path = "../puppy-tui" }
 anyhow.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

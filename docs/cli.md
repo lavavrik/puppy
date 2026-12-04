@@ -5,7 +5,7 @@ Text goes to stdout; errors, and the progress line of `wait` (only on a
 terminal), go to stderr.
 
 ```sh
-puppy add https://example.com/a.iso         # add a URL, magnet link or .torrent path
+puppy add https://example.com/a.iso         # add a URL, magnet link or .torrent path or URL
 puppy add ftp://ftp.example.org/pub/a.iso   # FTP (anonymous); ftps:// and ftpes:// for FTPS
 puppy add sftp://me@host.example/srv/a.iso  # SFTP (ssh-agent or ~/.ssh keys)
 puppy ssh trust host.example:2222           # show an SSH host's key and trust it
@@ -174,7 +174,8 @@ removes the download again and fails, asking you to `puppy stop` it.
 file; `-i -` reads it from stdin (not together with a `-`
 source). Each line that does not start with whitespace is one download: a
 URL (`http`, `https`, `ftp`, `ftps`, `ftpes`), magnet link or `.torrent` path
-(a relative one is relative to the current directory). The lines under it that start with a
+(a relative one is relative to the current directory) or URL (see
+[Torrents](torrents.md#torrent-urls)). The lines under it that start with a
 space or a TAB are options for that download, written `key=value`
 (spaces around the key and the value are ignored; the
 value may contain `=`). Lines starting with `#` are comments, blank lines are

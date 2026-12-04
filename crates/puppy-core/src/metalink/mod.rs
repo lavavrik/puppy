@@ -21,11 +21,26 @@
 //! number of files and URLs are capped ([`MAX_DOCUMENT_BYTES`], [`MAX_FILES`],
 //! [`MAX_URLS`]).
 
-mod fetch;
 mod name;
 mod xml;
 
-pub use fetch::{FETCH_TIMEOUT, Fetched, fetch};
+pub use crate::http::document::{FETCH_TIMEOUT, Fetched};
+
+/// How a metalink is fetched (see [`crate::http::document`]).
+pub const DOCUMENT: crate::http::document::DocumentKind = crate::http::document::DocumentKind {
+    noun: "the metalink",
+    accept: ACCEPT,
+    max_bytes: MAX_DOCUMENT_BYTES,
+};
+
+/// Fetches the metalink at `url` (see [`crate::http::document::fetch`]).
+pub async fn fetch(
+    cfg: &HttpConfig,
+    url: &url::Url,
+    context: &RequestContext,
+) -> Result<Fetched, String> {
+    crate::http::document::fetch(cfg, url, context, &DOCUMENT).await
+}
 pub use name::SafePath;
 
 use crate::checksum::{Checksum, HashAlgo};

@@ -154,7 +154,9 @@ Everything else is shared:
   the URL's password) and refuses unknown host keys. There is no trust on first
   use; `puppy ssh trust` adds a key.
 - **Metalink** documents expand into one download per file, with its mirrors and
-  its strongest hash as the checksum.
+  its strongest hash as the checksum. They are fetched in the client
+  (`http/document.rs`), as `.torrent` URLs are (`puppy-torrent/src/remote.rs`),
+  which then hand the daemon an ordinary `.torrent` file.
 
 ### Torrent engine (`puppy-torrent`)
 

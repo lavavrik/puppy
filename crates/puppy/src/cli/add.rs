@@ -1,5 +1,5 @@
-//! `puppy add`: queue downloads from URLs, magnet links, `.torrent` files, metalinks or
-//! stdin.
+//! `puppy add`: queue downloads from URLs, magnet links, `.torrent` files or URLs,
+//! metalinks or stdin.
 
 use super::files::parse_spec;
 use super::input_file::{self, EntryOptions, LineError, split_header};
@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 /// What `puppy add` was asked to do.
 #[derive(Debug, Default)]
 pub struct AddArgs {
-    /// URLs, magnet links, `.torrent` paths; `-` reads them from stdin, one per line.
+    /// URLs, magnet links, `.torrent` paths or URLs; `-` reads them from stdin, one per
+    /// line.
     pub sources: Vec<String>,
     pub output_dir: Option<PathBuf>,
     pub name: Option<String>,
@@ -176,10 +177,21 @@ pub(super) struct Planned {
     pub limit: Option<u64>,
 }
 
-/// A source in the order given: ready, or a metalink still to be read.
+/// A source in the order given: ready, or a metalink or `.torrent` URL still to be
+/// fetched.
 enum Item {
     Ready(Planned),
     Metalink(Pending),
+    TorrentUrl(TorrentUrl),
+}
+
+/// A `.torrent` URL (see [`puppy_torrent::remote`]), not yet fetched.
+struct TorrentUrl {
+    /// As shown (a password masked).
+    shown: String,
+    url: url::Url,
+    /// Its input-file entry's options (empty on the command line).
+    options: EntryOptions,
 }
 
 impl Defaults {
@@ -325,6 +337,34 @@ fn plan_input_file(
                 location,
                 options: o,
                 origin: Some(format!("{label}: line {}", entry.line)),
+            }));
+            continue;
+        }
+        if let Some(url) = puppy_torrent::remote::detect(unquote(uri)) {
+            // A torrent: the checks below for one, before anything is fetched.
+            if entry.uris.len() > 1 {
+                bad(format!(
+                    "TAB-separated mirrors only apply to HTTP(S), FTP(S) and SFTP downloads, \
+                     but {uri} is a torrent"
+                ));
+                continue;
+            }
+            let Some(o) = options else { continue };
+            if o.checksum.is_some() {
+                bad(format!(
+                    "checksum only applies to HTTP(S), FTP(S) and SFTP downloads, but {uri} is \
+                     a torrent (BitTorrent verifies every piece already)"
+                ));
+                continue;
+            }
+            if wait && o.pause == Some(true) {
+                bad("pause=true does not go with --wait: a paused download never ends".into());
+                continue;
+            }
+            planned.push(Item::TorrentUrl(TorrentUrl {
+                shown: masked_url(&url),
+                url,
+                options: o,
             }));
             continue;
         }
@@ -589,6 +629,14 @@ pub async fn add(ctx: &Ctx, args: AddArgs, wait: bool) -> Result<AddOutcome, Cli
             }
             Ok(None) => {}
         }
+        if let Some(url) = puppy_torrent::remote::detect(unquote(s)) {
+            items.push(Item::TorrentUrl(TorrentUrl {
+                shown: masked_url(&url),
+                url,
+                options: EntryOptions::default(),
+            }));
+            continue;
+        }
         match parse_source(s) {
             Ok(source) => items.push(Item::Ready(defaults.plan(
                 unquote(s).to_string(),
@@ -608,9 +656,11 @@ pub async fn add(ctx: &Ctx, args: AddArgs, wait: bool) -> Result<AddOutcome, Cli
     }
     items.extend(from_file.into_iter().flat_map(|(_, p)| p));
 
-    // Metalinks become one download per file. One that cannot be read or fetched is
-    // reported like a source that cannot be added.
+    // Metalinks become one download per file, a `.torrent` URL a torrent file kept in
+    // the data folder. One that cannot be read or fetched is reported like a source that
+    // cannot be added.
     let mut env = metalink::Env::new(ctx);
+    let fetched_torrents = puppy_torrent::remote::folder(&ctx.paths.data_dir);
     let mut planned = Vec::new();
     for item in items {
         match item {
@@ -626,6 +676,34 @@ pub async fn add(ctx: &Ctx, args: AddArgs, wait: bool) -> Result<AddOutcome, Cli
                     });
                 }
             },
+            Item::TorrentUrl(t) => {
+                let context = defaults.context_for(&t.options);
+                let fetched =
+                    puppy_torrent::remote::fetch(env.http(), &t.url, &context, &fetched_torrents)
+                        .await;
+                match fetched {
+                    Ok(path) => {
+                        let mut p = defaults.plan(
+                            t.shown,
+                            Source::TorrentFile { path },
+                            Vec::new(),
+                            &t.options,
+                        );
+                        // The headers and cookies were for the fetch: a torrent has no
+                        // use for them, so they are not kept with the download.
+                        p.req.context = RequestContext::default();
+                        planned.push(p);
+                    }
+                    Err(e) => {
+                        err(format_args!("puppy: {}: {e}", t.shown));
+                        failed.push(Failed {
+                            source: t.shown,
+                            error: e,
+                            code: 1,
+                        });
+                    }
+                }
+            }
         }
     }
 

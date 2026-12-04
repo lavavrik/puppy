@@ -1,7 +1,7 @@
 # Torrents
 
-Add a magnet link or the path of a `.torrent` file in the dashboard's add
-form (`a`). A `.torrent` is copied into the daemon's data directory
+Add a magnet link, the path of a `.torrent` file or a `.torrent` URL in the
+dashboard's add form (`a`), or with `puppy add`. A `.torrent` is copied into the daemon's data directory
 (`torrents/<id>.torrent`) so the download can be restored after a restart
 even if the original is moved; a magnet's metadata is kept there too once it
 has been fetched, so a restart needs no network to restore it. A single-file
@@ -11,6 +11,20 @@ a taken folder name gets a counter (`Show (1)`), and a single file whose name
 is taken goes into a folder of its own (`file.iso (1)/file.iso`). The torrent
 engine starts (and opens its ports) only once the first torrent is added.
 Things to know about v1:
+
+- **Torrent URLs**<a id="torrent-urls"></a>: an `http(s)` URL whose path ends
+  in `.torrent` (any case; a query string such as a tracker passkey is fine)
+  is a torrent, not a file to save. `puppy add` and the dashboard fetch it
+  first (asking for `application/x-bittorrent`, through the configured proxy;
+  `--header`, `--cookie` and `--referer` go to its site only, and a redirect
+  from HTTPS to plain HTTP is refused), check that it is a torrent, keep it in
+  the data directory as `fetched-torrents/<info hash>.torrent`, and add that
+  file. An error page instead (a login page, say) is reported and nothing is
+  added. Torrent options (`--files`, `--seed-ratio`, …) apply to it;
+  `--checksum` and `--mirror` do not. Links clicked in the browser are not
+  covered yet: the extension saves a `.torrent` like any other file. Fetching
+  happens in the client, as for [metalinks](metalink.md), so a daemon from
+  before this feature takes the file as it is.
 
 - **File names**: a name in the torrent that is unsafe on some OS is written
   under a safe one, the same on every platform: `<>:"|?*` become `_`, control

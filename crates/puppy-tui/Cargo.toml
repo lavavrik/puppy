@@ -13,6 +13,7 @@ unicode-width.workspace = true
 unicode-segmentation.workspace = true
 puppy-core = { path = "../puppy-core" }
 puppy-proto = { path = "../puppy-proto" }
+puppy-torrent = { path = "../puppy-torrent" }
 url.workspace = true
 dirs.workspace = true
 puppy-client = { path = "../puppy-client" }

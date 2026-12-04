@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use std::path::Path;
 use std::process::Stdio;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2171,6 +2172,62 @@ async fn add_input_file_torrent_options() {
     assert_eq!(d["state"]["ratio_target"], 2.5, "{d}");
     assert_eq!(d["state"]["time_target_secs"], 45 * 60, "{d}");
     assert_only_b_downloaded(&env);
+}
+
+/// A `.torrent` URL is a torrent, not a file to save: fetched (asking for
+/// `application/x-bittorrent`), kept in the data folder, and added with torrent options.
+/// An error page instead is not added; a checksum or mirror on one is a usage error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn add_torrent_url() {
+    use puppy_testserver::{ServerCfg, TestServer};
+    let seeder = Seeder::start(MULTI).await;
+    let (env, _c) = torrent_env(&[&seeder]).await;
+    let s = TestServer::start(ServerCfg::default()).await;
+    s.set_doc(
+        "/dl/x.torrent",
+        "application/x-bittorrent",
+        seeder.torrent_bytes.to_vec(),
+    );
+    let url = s.url("/dl/x.torrent?passkey=k");
+    let url = url.as_str();
+    let dl = env.dl_dir();
+    let dl = dl.to_str().unwrap();
+
+    // Usage errors, before anything is fetched or added.
+    let list = env.home.path().join("t.txt");
+    for entry in [
+        format!("{url}\n  checksum=sha-256={}\n", "ab".repeat(32)),
+        format!("{url}\thttp://127.0.0.1:9/x.torrent\n"),
+    ] {
+        std::fs::write(&list, entry).unwrap();
+        let (_, err) = run_code(&env, &["add", "-i", list.to_str().unwrap()], 2);
+        assert!(err.contains("is a torrent"), "{err}");
+    }
+    assert!(s.paths_seen().is_empty(), "{:?}", s.paths_seen());
+
+    let id = add_torrent(&env, &["-o", dl, "--seed-ratio", "2.5", url]);
+    let d = wait_ls_state(&env, &id, "seeding");
+    assert_eq!(d["state"]["ratio_target"], 2.5, "{d}");
+    seeder.assert_downloaded_into(Path::new(dl));
+    let accept = &s.requests_seen()[0]["accept"];
+    assert_eq!(accept, "application/x-bittorrent");
+    let kept = env
+        .home
+        .path()
+        .join("data/fetched-torrents")
+        .join(format!("{}.torrent", seeder.info_hash_hex));
+    assert_eq!(std::fs::read(&kept).unwrap(), seeder.torrent_bytes.to_vec());
+    // The .torrent itself was not saved as a download.
+    assert!(!Path::new(dl).join("x.torrent").exists());
+
+    // An error page instead of a torrent: not added (exit 1).
+    s.set_doc("/login.torrent", "text/html", "<html>log in</html>");
+    let (_, err) = run_code(&env, &["add", s.url("/login.torrent").as_str()], 1);
+    assert!(
+        err.contains("not a torrent file: the server sent text/html"),
+        "{err}"
+    );
+    assert_eq!(snapshots(&env, &["--json", "ls"]).len(), 1);
 }
 
 /// `open --print` resolves without launching a file manager: the download folder without

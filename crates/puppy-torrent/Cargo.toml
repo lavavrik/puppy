@@ -18,6 +18,7 @@ globset.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 bytes.workspace = true
+url.workspace = true
 # Same version librqbit 9.1 uses: its bind errors are this crate's `Error::Bind`.
 librqbit-dualstack-sockets = "0.7"
 # librqbit's own SHA-1 (aws-lc-rs, as with its `rust-tls` feature): the fast-resume

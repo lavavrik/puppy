@@ -5,6 +5,7 @@ mod engine;
 mod fastresume;
 mod map;
 mod poll;
+pub mod remote;
 mod seeding;
 mod selection;
 mod source;
