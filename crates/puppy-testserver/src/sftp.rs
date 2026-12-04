@@ -536,14 +536,18 @@ impl Fs {
     async fn reserve(&self, n: u64) -> u64 {
         loop {
             let limit = self.shared.cfg.lock().unwrap().hold_after_bytes;
-            let got = self
-                .shared
-                .served
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
-                    (limit.is_none_or(|l| cur + n <= l)).then_some(cur + n)
-                });
-            if let Ok(prev) = got {
-                return prev + n;
+            let cur = self.shared.served.load(Ordering::SeqCst);
+            if limit.is_none_or(|l| cur + n <= l) {
+                // Lost to another read: look again at once.
+                if self
+                    .shared
+                    .served
+                    .compare_exchange(cur, cur + n, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    return cur + n;
+                }
+                continue;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
