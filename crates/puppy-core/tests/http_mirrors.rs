@@ -784,8 +784,19 @@ async fn primary_changing_mid_download_needs_attention() {
 /// not stopped meanwhile is checked by a unit test in `transfer.rs`.)
 #[tokio::test]
 async fn mirror_reresolves_without_stopping_the_others() {
-    let a = server(|c| c.bytes_per_sec = Some(64 * KIB)).await;
-    let b = server(|c| c.bytes_per_sec = Some(512 * KIB)).await;
+    // Both locations' bodies are frozen until the signed URL has expired: on slow
+    // (Windows CI) runners the mirror had made every request it was going to make
+    // before the test got to expire its URL, and never needed a new one.
+    let a = server(|c| {
+        c.bytes_per_sec = Some(64 * KIB);
+        c.hold_bodies = true;
+    })
+    .await;
+    let b = server(|c| {
+        c.bytes_per_sec = Some(512 * KIB);
+        c.hold_bodies = true;
+    })
+    .await;
     let dir = tempfile::tempdir().unwrap();
     let mut req = request(&a, &[], dir.path());
     req.mirrors = vec![Mirror::new(b.url("/expiring"))];
@@ -800,7 +811,10 @@ async fn mirror_reresolves_without_stopping_the_others() {
     )
     .await;
     // Its next request (once one of its ranges is done) is refused and re-resolved.
+    // The primary stays frozen until then, so the file cannot be finished without the
+    // mirror making that request (it steals the primary's ranges).
     b.rotate_signed();
+    b.set_cfg(|c| c.hold_bodies = false);
     let deadline = Instant::now() + TIMEOUT;
     while !b.paths_seen().iter().any(|p| p == "/signed/1") {
         assert!(
@@ -813,7 +827,10 @@ async fn mirror_reresolves_without_stopping_the_others() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     wait_status(&dl, |_| mirrors(&dl)[1].connections > 0, TIMEOUT).await;
-    a.set_cfg(|c| c.bytes_per_sec = None);
+    a.set_cfg(|c| {
+        c.bytes_per_sec = None;
+        c.hold_bodies = false;
+    });
     b.set_cfg(|c| c.bytes_per_sec = None);
     wait_completed(&dl).await;
     assert_file(&added.path, LEN, 0);

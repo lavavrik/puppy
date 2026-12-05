@@ -1235,11 +1235,12 @@ async fn remove_during_restore() {
     assert!(m.snapshot().0.is_empty());
     gated.before.add_permits(1);
     gated.after.add_permits(1);
-    wait_for("the partial files to go", || {
-        dir_entries(&env.dl_dir()).is_empty()
+    // Both, in one wait: the engine's `remove` deletes the files first and only then
+    // forgets the download, so the files can be gone while `status` still answers.
+    wait_for("the partial files to go and the engine to drop it", || {
+        dir_entries(&env.dl_dir()).is_empty() && gated.status(id).is_none()
     })
     .await;
-    assert!(gated.status(id).is_none());
     m.shutdown().await;
 }
 

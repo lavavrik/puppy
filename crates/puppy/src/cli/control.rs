@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 /// How long `stop` waits for the daemon to go away.
 const STOP_WAIT: Duration = Duration::from_secs(10);
+/// How long one "is it still there?" connection attempt of `stop` may take.
+const PROBE_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -368,18 +370,18 @@ pub async fn stop(ctx: &Ctx) -> Result<(), CliError> {
             Err(e) => return Err(e.into()),
         },
     }
+    // Gone once nothing listens any more. Probed without a handshake: a full connect
+    // that the stopping daemon accepted but never answered waited out the client's
+    // 10 s handshake timeout, all of `STOP_WAIT` (seen on macOS CI).
     let deadline = Instant::now() + STOP_WAIT;
-    loop {
-        match Client::connect(&ctx.paths.socket, "puppy-cli").await {
-            Err(ClientError::Io(_)) => break,
-            _ if Instant::now() >= deadline => {
-                return Err(CliError::Other(anyhow::anyhow!(
-                    "the daemon did not stop within {} s",
-                    STOP_WAIT.as_secs()
-                )));
-            }
-            _ => tokio::time::sleep(Duration::from_millis(100)).await,
+    while Client::listening(&ctx.paths.socket, PROBE_WAIT).await {
+        if Instant::now() >= deadline {
+            return Err(CliError::Other(anyhow::anyhow!(
+                "the daemon did not stop within {} s",
+                STOP_WAIT.as_secs()
+            )));
         }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     say(true, "stopped");
     Ok(())

@@ -91,6 +91,10 @@ pub struct SftpCfg {
     /// Never answer the SFTP subsystem request, sending channel data every 50 ms
     /// instead (a server that keeps a client waiting).
     pub stall_subsystem: bool,
+    /// Serve at most this many bytes (counted from the last `set_cfg`): a read that
+    /// would go past it waits until the budget is raised or cleared. Bounds how far a
+    /// download can get regardless of how slowly the test itself is scheduled.
+    pub hold_after_bytes: Option<u64>,
 }
 
 impl Default for SftpCfg {
@@ -112,6 +116,7 @@ impl Default for SftpCfg {
             max_read: None,
             oversize_reads: None,
             stall_subsystem: false,
+            hold_after_bytes: None,
         }
     }
 }
@@ -524,6 +529,29 @@ impl Fs {
         }
         Err(StatusCode::NoSuchFile)
     }
+
+    /// Counts `n` more bytes as served and returns the new total, first waiting while
+    /// that would go past `hold_after_bytes`. (A held read whose connection is closed
+    /// just stays parked until the budget changes or the server is dropped.)
+    async fn reserve(&self, n: u64) -> u64 {
+        loop {
+            let limit = self.shared.cfg.lock().unwrap().hold_after_bytes;
+            let cur = self.shared.served.load(Ordering::SeqCst);
+            if limit.is_none_or(|l| cur + n <= l) {
+                // Lost to another read: look again at once.
+                if self
+                    .shared
+                    .served
+                    .compare_exchange(cur, cur + n, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    return cur + n;
+                }
+                continue;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
 }
 
 impl russh_sftp::server::Handler for Fs {
@@ -613,7 +641,7 @@ impl russh_sftp::server::Handler for Fs {
         }
         let end = (offset + len).min(size);
         let n = end - offset;
-        let served = self.shared.served.fetch_add(n, Ordering::SeqCst) + n;
+        let served = self.reserve(n).await;
         if let Some(limit) = cfg.fail_after_bytes_once
             && served > limit
             && !self.shared.fail_used.swap(true, Ordering::SeqCst)
