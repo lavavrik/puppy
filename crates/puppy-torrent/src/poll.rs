@@ -58,6 +58,7 @@ fn changed(last: Option<&DownloadState>, next: &DownloadState) -> bool {
 /// One round: diff states, run seeding, stop torrents done seeding, then broadcast.
 /// librqbit's stats are read outside the torrents lock.
 pub(crate) async fn poll_once(shared: &Shared) {
+    shared.advance_ordered().await;
     let views: Vec<_> = {
         let map = shared.lock();
         map.iter()

@@ -87,6 +87,8 @@ pub struct Picker {
     /// The hoisted root folder (`Show/`): the filter matches paths below it.
     pub root: String,
     pub error: Option<String>,
+    /// Download the files one at a time, in the order the list shows them (`o`).
+    pub ordered: bool,
 }
 
 /// A folder while building the tree.
@@ -177,6 +179,7 @@ impl Picker {
             submitting: false,
             error: None,
             root: String::new(),
+            ordered: true,
         }
     }
 
@@ -438,12 +441,13 @@ impl Picker {
         if self.submitting || self.loading {
             return None;
         }
+        // In the list's order (folders first): the download order when `ordered`.
         let indices: Vec<usize> = self
-            .files
+            .nodes
             .iter()
-            .zip(&self.checked)
-            .filter(|(_, on)| **on)
-            .map(|(f, _)| f.index)
+            .filter_map(|n| n.file)
+            .filter(|&f| self.checked[f])
+            .map(|f| self.files[f].index)
             .collect();
         if indices.is_empty() {
             self.error = Some(PICK_NONE.to_string());
@@ -456,6 +460,7 @@ impl Picker {
             selection: Selection {
                 indices,
                 globs: Vec::new(),
+                ordered: self.ordered,
             },
         })
     }
@@ -515,6 +520,7 @@ impl Picker {
             KeyCode::Char('a') => self.set_all(true),
             KeyCode::Char('n') => self.set_all(false),
             KeyCode::Char('/') => self.filtering = true,
+            KeyCode::Char('o') => self.ordered = !self.ordered,
             KeyCode::Left | KeyCode::Char('h') => self.left(),
             KeyCode::Right | KeyCode::Char('l') => self.right(),
             KeyCode::Enter | KeyCode::Char('y') => return self.submit().map(PickerOutcome::Submit),

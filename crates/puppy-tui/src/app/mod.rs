@@ -1310,6 +1310,7 @@ impl App {
             Mode::Popup(Popup::ConfirmDelete { delete_files, .. }) => {
                 *delete_files = !*delete_files
             }
+            Mode::Popup(Popup::Picker(p)) if !p.submitting => p.ordered = !p.ordered,
             _ => {}
         }
     }

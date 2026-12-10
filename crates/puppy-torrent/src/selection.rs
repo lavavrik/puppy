@@ -61,6 +61,19 @@ pub fn resolve(files: &[TorrentFile], sel: &Selection) -> Result<Vec<usize>, Str
     Ok(picked.into_iter().collect())
 }
 
+/// The download order of an ordered selection: `resolved` (what [`resolve`] gave for
+/// `sel`), the files `sel.indices` lists first, in that order, then the rest in the
+/// torrent's order.
+pub fn order_of(sel: &Selection, resolved: &[usize]) -> Vec<usize> {
+    let mut order: Vec<usize> = Vec::with_capacity(resolved.len());
+    for &i in sel.indices.iter().chain(resolved) {
+        if resolved.contains(&i) && !order.contains(&i) {
+            order.push(i);
+        }
+    }
+    order
+}
+
 fn compile(pattern: &str) -> Result<globset::GlobMatcher, String> {
     let glob: Glob = GlobBuilder::new(pattern)
         .literal_separator(true)
@@ -88,7 +101,39 @@ pub(crate) enum Sidecar {
         /// The placeholders librqbit created for unselected files (see [`Record`]).
         #[serde(default)]
         record: Record,
+        /// Downloaded one file at a time, in this order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        order: Option<Order>,
     },
+}
+
+/// A selection downloaded strictly one file at a time: librqbit is only given the files
+/// up to the first one not complete yet, and the next is added once that one is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Order {
+    /// The selected files (puppy indices) in download order.
+    pub files: Vec<usize>,
+    /// How many of them (from the start) librqbit has been given (at least 1).
+    pub enabled: usize,
+}
+
+impl Order {
+    pub fn new(files: Vec<usize>) -> Self {
+        Order { files, enabled: 1 }
+    }
+
+    /// Fits `indices` (the selection, sorted): the same files, at least one enabled.
+    fn fits(&self, indices: &[usize]) -> bool {
+        let mut sorted = self.files.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        sorted.len() == self.files.len() && sorted == indices
+    }
+
+    /// The files given to librqbit (puppy indices).
+    pub fn enabled_files(&self) -> &[usize] {
+        &self.files[..self.enabled.max(1).min(self.files.len())]
+    }
 }
 
 /// The unselected files librqbit created for a download. librqbit opens every file of
@@ -194,7 +239,11 @@ impl Sidecar {
     /// The recorded selection, if any, for `info`.
     pub fn chosen(self, info: &TorrentInfo) -> Option<Chosen> {
         match self {
-            Sidecar::Selected { indices, record } => Some(Chosen::new(info, indices, record)),
+            Sidecar::Selected {
+                indices,
+                record,
+                order,
+            } => Some(Chosen::new(info, indices, record).ordered(info, order)),
             Sidecar::Choosing { .. } => None,
         }
     }
@@ -208,6 +257,10 @@ pub(crate) struct Chosen {
     pub record: Record,
     /// `(librqbit file index, length)` of each selected file (status sizes).
     pub lib_sizes: Vec<(usize, u64)>,
+    /// Downloaded one file at a time, in this order.
+    pub order: Option<Order>,
+    /// `(librqbit file index, length)` of each file in `order`, in that order.
+    lib_order: Vec<(usize, u64)>,
 }
 
 impl Chosen {
@@ -220,14 +273,61 @@ impl Chosen {
             indices,
             record,
             lib_sizes,
+            order: None,
+            lib_order: Vec::new(),
         }
+    }
+
+    /// Downloads the files one at a time in `order` (ignored, with a warning, if it does
+    /// not list exactly the selected files).
+    pub fn ordered(mut self, info: &TorrentInfo, order: Option<Order>) -> Self {
+        self.order = order.filter(|o| {
+            let fits = o.fits(&self.indices);
+            if !fits {
+                tracing::warn!("ignoring a download order that does not fit the selection");
+            }
+            fits
+        });
+        self.lib_order = self.order.as_ref().map_or_else(Vec::new, |o| {
+            o.files
+                .iter()
+                .filter_map(|&i| Some((*info.lib_index.get(i)?, *info.sizes.get(i)?)))
+                .collect()
+        });
+        self
     }
 
     pub fn sidecar(&self) -> Sidecar {
         Sidecar::Selected {
             indices: self.indices.clone(),
             record: self.record.clone(),
+            order: self.order.clone(),
         }
+    }
+
+    /// librqbit's `only_files`: the selected files, or (ordered) the ones enabled.
+    pub fn lib_only(&self, info: &TorrentInfo) -> Vec<usize> {
+        match &self.order {
+            Some(o) => info.lib_indices(o.enabled_files()),
+            None => info.lib_indices(&self.indices),
+        }
+    }
+
+    /// An ordered selection's next `enabled` count by `file_progress`: every complete
+    /// file from the start, plus the first one not complete. `None`: no change (never
+    /// fewer files than now).
+    pub fn advance(&self, file_progress: &[u64]) -> Option<usize> {
+        let o = self.order.as_ref()?;
+        if file_progress.is_empty() {
+            return None;
+        }
+        let done = self
+            .lib_order
+            .iter()
+            .take_while(|&&(i, len)| file_progress.get(i).is_some_and(|&p| p >= len))
+            .count();
+        let want = (done + 1).min(o.files.len());
+        (want > o.enabled).then_some(want)
     }
 
     pub fn total(&self) -> u64 {
@@ -296,7 +396,11 @@ pub(crate) enum Decision {
     All,
     /// Download only `indices`; `record`: the placeholders an earlier add of this
     /// download created (restore).
-    Select { indices: Vec<usize>, record: Record },
+    Select {
+        indices: Vec<usize>,
+        record: Record,
+        order: Option<Order>,
+    },
     /// Wait for the user's choice (`reason`: why the choice given could not be used).
     Choose(Option<String>),
 }
@@ -315,10 +419,16 @@ pub(crate) fn decide(
         FileChoice::Ask if info.files.len() > 1 => Ok(Decision::Choose(None)),
         FileChoice::Ask => Ok(Decision::All),
         FileChoice::Select { selection } => match resolve(&info.torrent_files(), selection) {
+            Ok(indices) if selection.ordered && indices.len() > 1 => Ok(Decision::Select {
+                order: Some(Order::new(order_of(selection, &indices))),
+                indices,
+                record: Record::default(),
+            }),
             Ok(indices) if indices.len() == info.files.len() => Ok(Decision::All),
             Ok(indices) => Ok(Decision::Select {
                 indices,
                 record: Record::default(),
+                order: None,
             }),
             Err(m) if magnet => Ok(Decision::Choose(Some(m))),
             Err(m) => Err(m),
@@ -332,13 +442,21 @@ pub(crate) fn decide_restored(sidecar: Option<Sidecar>, info: &TorrentInfo) -> D
     match sidecar {
         None => Decision::All,
         Some(Sidecar::Choosing { reason }) => Decision::Choose(reason),
-        Some(Sidecar::Selected { indices, record }) => {
+        Some(Sidecar::Selected {
+            indices,
+            record,
+            order,
+        }) => {
             let n = info.files.len();
             if indices.is_empty() || indices.iter().chain(&record.created).any(|&i| i >= n) {
                 tracing::warn!("the recorded file selection does not fit the torrent");
                 return Decision::Choose(Some("the recorded file selection was invalid".into()));
             }
-            Decision::Select { indices, record }
+            Decision::Select {
+                indices,
+                record,
+                order,
+            }
         }
     }
 }
@@ -409,9 +527,26 @@ mod tests {
             selection: Selection {
                 indices: idx.to_vec(),
                 globs: globs.iter().map(|g| g.to_string()).collect(),
+                ordered: false,
             },
         };
         assert_eq!(decide(&t, &FileChoice::All, false), Ok(Decision::All));
+        let ordered = FileChoice::Select {
+            selection: Selection {
+                indices: vec![2, 0, 1],
+                globs: Vec::new(),
+                ordered: true,
+            },
+        };
+        assert_eq!(
+            decide(&t, &ordered, false),
+            Ok(Decision::Select {
+                indices: vec![0, 1, 2],
+                record: Record::default(),
+                order: Some(Order::new(vec![2, 0, 1])),
+            }),
+            "every file, but in order"
+        );
         assert_eq!(
             decide(&t, &FileChoice::Ask, false),
             Ok(Decision::Choose(None))
@@ -430,6 +565,7 @@ mod tests {
             Ok(Decision::Select {
                 indices: vec![0, 1],
                 record: Record::default(),
+                order: None,
             })
         );
         assert!(decide(&t, &pick(&[3], &[]), false).is_err());
@@ -447,6 +583,7 @@ mod tests {
                 Some(Sidecar::Selected {
                     indices: vec![5],
                     record: Record::default(),
+                    order: None,
                 }),
                 &t
             ),
@@ -537,9 +674,52 @@ mod tests {
             Some(Sidecar::Selected {
                 indices: vec![3],
                 record: Record::default(),
+                order: None,
             })
         );
+        let ordered = Chosen::new(&t, vec![0, 1], Record::default())
+            .ordered(&t, Some(Order::new(vec![1, 0])))
+            .sidecar();
+        ordered.write(&p).unwrap();
+        assert_eq!(Sidecar::read(&p), Some(ordered));
         std::fs::write(&p, "garbage").unwrap();
         assert_eq!(Sidecar::read(&p), None);
+    }
+
+    #[test]
+    fn order_lists_indices_first_then_glob_matches() {
+        let s = |indices: &[usize]| Selection {
+            indices: indices.to_vec(),
+            globs: vec!["*.mkv".into()],
+            ordered: true,
+        };
+        assert_eq!(order_of(&s(&[4, 2, 4]), &[0, 1, 2, 4]), vec![4, 2, 0, 1]);
+        assert_eq!(order_of(&s(&[]), &[0, 3]), vec![0, 3]);
+    }
+
+    #[test]
+    fn ordered_selection_advances_past_complete_files_only() {
+        // Puppy files 0..3; the last is librqbit's file 3 (a padding file before it).
+        let t = info(&["a", "b", "c"]);
+        let c = Chosen::new(&t, vec![0, 1, 2], Record::default())
+            .ordered(&t, Some(Order::new(vec![2, 0, 1])));
+        assert_eq!(c.lib_only(&t), vec![3], "only the first file at first");
+        assert_eq!(c.advance(&[]), None, "nothing known yet (checking)");
+        assert_eq!(c.advance(&[0, 0, 0, 0]), None);
+        assert_eq!(
+            c.advance(&[1, 0, 0, 1]),
+            Some(3),
+            "skips files already there"
+        );
+        assert_eq!(c.advance(&[0, 0, 0, 1]), Some(2));
+        let mut next = c.clone();
+        next.order.as_mut().unwrap().enabled = 2;
+        assert_eq!(next.lib_only(&t), vec![3, 0]);
+        assert_eq!(next.advance(&[0, 0, 0, 1]), None, "never fewer");
+        // An order that does not fit the selection is dropped.
+        let bad = Chosen::new(&t, vec![0, 1], Record::default())
+            .ordered(&t, Some(Order::new(vec![1, 2])));
+        assert_eq!(bad.order, None);
+        assert_eq!(bad.lib_only(&t), vec![0, 1]);
     }
 }

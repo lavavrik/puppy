@@ -230,6 +230,10 @@ pub struct Selection {
     pub indices: Vec<usize>,
     #[serde(default)]
     pub globs: Vec<String>,
+    /// Download the files strictly one at a time, in the order `indices` lists them
+    /// (files picked only by a glob follow, in the torrent's order).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ordered: bool,
 }
 
 /// When to stop seeding, per torrent. A `None` field inherits the daemon's global value;
@@ -525,6 +529,7 @@ mod tests {
                 selection: Selection {
                     indices: vec![0, 2],
                     globs: vec!["*.mkv".into()],
+                    ordered: true,
                 },
             },
             seed: Some(SeedPolicy {

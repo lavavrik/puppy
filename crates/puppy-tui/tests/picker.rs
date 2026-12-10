@@ -391,6 +391,7 @@ fn picker_submit_while_filtered_keeps_hidden_files() {
             selection: Selection {
                 indices: vec![0, 1, 2],
                 globs: vec![],
+                ordered: true,
             },
         }]
     );
@@ -420,6 +421,7 @@ fn picker_sends_wire_indices_not_positions() {
             selection: Selection {
                 indices: vec![7, 0],
                 globs: vec![],
+                ordered: true,
             },
         }]
     );
@@ -439,6 +441,7 @@ fn picker_confirm_emits_select() {
             selection: Selection {
                 indices: vec![0, 1, 3],
                 globs: vec![],
+                ordered: true,
             },
         }]
     );
@@ -818,4 +821,54 @@ fn seed_popup_emits_set_seed() {
     a.update(key(KeyCode::Down), now);
     a.update(ch('s'), now);
     assert_eq!(a.mode, Mode::Normal);
+}
+
+#[test]
+fn picker_downloads_in_list_order_unless_turned_off() {
+    // Folders come first in the list, so `Show/notes.txt` (wire 3) is last and the
+    // folder's files keep their order.
+    let files = vec![
+        file(0, "Show/notes.txt", 1),
+        file(1, "Show/S01/e2.mkv", 300),
+        file(2, "Show/S01/e1.mkv", 300),
+    ];
+    let (mut a, now, _) = connected(vec![torrent(1, "Show", WireState::ChoosingFiles)]);
+    a.update(Msg::Files(1, files), now);
+    let r = render(&mut a, 100, 30);
+    let row = find(&r, "in list order").expect("the order toggle shows");
+    assert!(r[row].contains('☑'), "{:?}", r[row]);
+    let want = |ordered| {
+        vec![Cmd::SelectFiles {
+            id: 1,
+            selection: Selection {
+                indices: vec![1, 2, 0],
+                globs: vec![],
+                ordered,
+            },
+        }]
+    };
+    let mut b = a.clone();
+    assert_eq!(b.update(key(KeyCode::Enter), now), want(true));
+
+    a.update(ch('o'), now);
+    assert!(!picker(&a).ordered);
+    let r = render(&mut a, 100, 30);
+    assert!(r[find(&r, "in list order").unwrap()].contains('☐'));
+    // A click on the toggle turns it back on.
+    let buf = render_buf(&mut a, 100, 30);
+    let rows = rows(&buf);
+    let y = find(&rows, "in list order").unwrap();
+    let x = rows[y].chars().position(|c| c == '☐').unwrap();
+    a.update(
+        Msg::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x as u16,
+            row: y as u16,
+            modifiers: KeyModifiers::NONE,
+        }),
+        now,
+    );
+    assert!(picker(&a).ordered);
+    a.update(ch('o'), now);
+    assert_eq!(a.update(key(KeyCode::Enter), now), want(false));
 }

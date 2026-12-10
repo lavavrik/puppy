@@ -1,6 +1,6 @@
 //! `TorrentEngine`: one librqbit [`Session`] configured for puppy behind the `Engine` trait.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -241,6 +241,21 @@ pub(crate) struct Observed {
     pub incomplete: bool,
 }
 
+/// librqbit's stats of `h` as puppy counts them: only the selected files' bytes, and an
+/// ordered selection is finished only once librqbit has been given every file (its own
+/// `finished` covers the files it was given so far). Reads librqbit's stats: call
+/// without the torrents lock.
+pub(crate) fn stats_of(h: &ManagedTorrentHandle, selected: Option<&Chosen>) -> map::Stats {
+    let mut stats = map::Stats::from(&h.stats());
+    if let Some(c) = selected {
+        if c.order.as_ref().is_some_and(|o| o.enabled < o.files.len()) {
+            stats.finished = false;
+        }
+        stats.restrict(&c.lib_sizes);
+    }
+    stats
+}
+
 impl View {
     /// The status (reads librqbit's stats: call without the torrents lock).
     pub(crate) fn status(self) -> DownloadStatus {
@@ -258,10 +273,7 @@ impl View {
                 selected,
                 seed,
             } => {
-                let mut stats = map::Stats::from(&handle.stats());
-                if let Some(c) = &selected {
-                    stats.restrict(&c.lib_sizes);
-                }
+                let stats = stats_of(&handle, selected.as_deref());
                 let name = handle.name().unwrap_or(name);
                 let mut st = map::status(&stats, name, path);
                 apply_seed(&mut st, &stats, &seed);
@@ -525,7 +537,8 @@ impl Shared {
         }
         let _ops = self.ops.lock().await;
         // A complete torrent only if it still has seeding to do (not stopped seeding).
-        if !stuck() || (h.stats().finished && !self.seeding_to_do(id)) {
+        if !stuck() || (stats_of(h, self.chosen(id).as_deref()).finished && !self.seeding_to_do(id))
+        {
             return Ok(());
         }
         tracing::debug!(
@@ -868,6 +881,69 @@ impl Shared {
             && let Err(e) = sc.write(&self.selection_file(id))
         {
             tracing::warn!(id, "recording the file selection: {e}");
+        }
+    }
+
+    /// Download `id`'s chosen files (`None`: every file, or no such download).
+    fn chosen(&self, id: DownloadId) -> Option<Arc<Chosen>> {
+        self.lock().get(&id).and_then(|e| e.selected.clone())
+    }
+
+    /// Gives librqbit the next file of each ordered selection once the files it has are
+    /// complete (see [`selection::Order`]), and records how far it got. Skipped while an
+    /// operation (pause, resume, remove) is under way, and for a torrent librqbit is
+    /// still checking: the next look tries again.
+    pub(crate) async fn advance_ordered(&self) {
+        let todo: Vec<_> = self
+            .lock()
+            .iter()
+            .filter_map(|(&id, e)| match (&e.slot, &e.selected, &e.info) {
+                (Slot::Managed(h), Some(c), Some(info)) if c.order.is_some() => {
+                    Some((id, h.clone(), c.clone(), info.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        if todo.is_empty() {
+            return;
+        }
+        let Ok(_ops) = self.ops.try_lock() else {
+            return;
+        };
+        let Some(session) = self.started() else {
+            return;
+        };
+        for (id, h, c, info) in todo {
+            if h.with_state(|s| matches!(s, ManagedTorrentState::Initializing(_))) {
+                continue;
+            }
+            let Some(enabled) = c.advance(&h.stats().file_progress) else {
+                continue;
+            };
+            let mut next = (*c).clone();
+            if let Some(o) = &mut next.order {
+                o.enabled = enabled;
+            }
+            let only: HashSet<usize> = next.lib_only(&info).into_iter().collect();
+            if let Err(e) = session.update_only_files(&h, &only).await {
+                tracing::warn!(id, "starting the next file: {e:#}");
+                continue;
+            }
+            tracing::debug!(id, enabled, "ordered download: next file");
+            let installed = match self.lock().get_mut(&id) {
+                Some(e) if matches!(&e.slot, Slot::Managed(x) if Arc::ptr_eq(x, &h)) => {
+                    if let Some(cur) = &mut e.selected
+                        && let Some(o) = &mut Arc::make_mut(cur).order
+                    {
+                        o.enabled = enabled;
+                    }
+                    true
+                }
+                _ => false,
+            };
+            if installed {
+                self.persist_choice(id);
+            }
         }
     }
 
@@ -1340,11 +1416,15 @@ async fn resolve_and_add(
             opts.only_files = listed.only_files;
             None
         }
-        Decision::Select { indices, record } => {
+        Decision::Select {
+            indices,
+            record,
+            order,
+        } => {
             let output = PathBuf::from(opts.output_folder.clone().unwrap_or_default());
             let record = selection::created_stubs(&output, &info, &indices, &record);
-            let c = Chosen::new(&info, indices, record);
-            opts.only_files = Some(info.lib_indices(&c.indices));
+            let c = Chosen::new(&info, indices, record).ordered(&info, order);
+            opts.only_files = Some(c.lib_only(&info));
             if let Err(e) = c.sidecar().write(&files.selection) {
                 tracing::warn!("recording the file selection: {e}");
             }
@@ -1417,7 +1497,7 @@ fn stamp_after_add(
 /// librqbit's `only_files` for `e` (`None`: every file).
 fn only_files(e: &Entry) -> Option<Vec<usize>> {
     let (c, info) = (e.selected.as_ref()?, e.info.as_ref()?);
-    Some(info.lib_indices(&c.indices))
+    Some(c.lib_only(info))
 }
 
 /// Whether `resume` must re-add a torrent instead of unpausing it: one in librqbit's
@@ -1678,7 +1758,7 @@ impl TorrentEngine {
                 selection::decide_restored(Sidecar::read(&self.shared.selection_file(id)), &info)
             }
         };
-        let (indices, record) = match decision {
+        let (indices, record, order) = match decision {
             Decision::Choose(reason) => {
                 return self
                     .enter_choosing(
@@ -1694,8 +1774,12 @@ impl TorrentEngine {
                     )
                     .await;
             }
-            Decision::All => (None, Default::default()),
-            Decision::Select { indices, record } => (Some(indices), record),
+            Decision::All => (None, Default::default(), None),
+            Decision::Select {
+                indices,
+                record,
+                order,
+            } => (Some(indices), record, order),
         };
         let session = self.shared.session().await?;
         let (layout, overwrite, chosen, paused) = {
@@ -1705,7 +1789,7 @@ impl TorrentEngine {
             let chosen = indices.map(|indices| {
                 let record =
                     selection::created_stubs(&layout.output_folder, &info, &indices, &record);
-                Arc::new(Chosen::new(&info, indices, record))
+                Arc::new(Chosen::new(&info, indices, record).ordered(&info, order))
             });
             // A restored seeding torrent goes on seeding (live whatever `start_paused`
             // says), unless its counters meet its targets already.
@@ -1753,7 +1837,7 @@ impl TorrentEngine {
         let mut add_opts = self
             .shared
             .add_options(&layout, paused, opts.limit, overwrite, trackers)?;
-        add_opts.only_files = chosen.as_ref().map(|c| info.lib_indices(&c.indices));
+        add_opts.only_files = chosen.as_ref().map(|c| c.lib_only(&info));
         if copy != StoredCopy::Keep {
             tokio::fs::write(&stored, &bytes).await?;
         }
@@ -2564,7 +2648,7 @@ impl Engine for TorrentEngine {
             Ok(h) => {
                 self.shared.note_writes();
                 let epoch = self.shared.lock().get(&id).map_or(0, |e| e.seed.epoch());
-                let stats = map::Stats::from(&h.stats());
+                let stats = stats_of(&h, self.shared.chosen(id).as_deref());
                 let res = self.shared.pause_managed(&h).await;
                 self.shared.persist_choice(id);
                 if res.is_ok() {
@@ -2653,7 +2737,7 @@ impl Engine for TorrentEngine {
                 Slot::Adding => return Err(EngineError::NotFound(id)),
             }
         };
-        let st = map::Stats::from(&h.stats());
+        let st = stats_of(&h, self.shared.chosen(id).as_deref());
         // Finished: see above, unless it still has seeding to do (data found complete
         // by the check of a torrent restored paused): then it goes live and seeds.
         // Running or starting: nothing to do.
@@ -2755,6 +2839,7 @@ impl Engine for TorrentEngine {
                 e.seed.view(self.shared.targets(&e.seed.policy)),
             )
         };
+        let finished = stats_of(&h, selected.as_deref()).finished;
         let stats = h.stats();
         let exact = self.shared.exact_map(&h);
         let (piece_count, have) = match &exact {
@@ -2774,7 +2859,7 @@ impl Engine for TorrentEngine {
                 let wanted: Option<Vec<usize>> = selected
                     .as_ref()
                     .map(|c| c.lib_sizes.iter().map(|&(i, _)| i).collect());
-                let completed = (complete || stats.finished)
+                let completed = (complete || finished)
                     .then(|| map::selected_pieces(piece_len, total, &lengths, wanted.as_deref()));
                 let last = last
                     .as_ref()
@@ -2915,20 +3000,23 @@ impl Engine for TorrentEngine {
         };
         let indices =
             selection::resolve(&info.torrent_files(), &sel).map_err(EngineError::Invalid)?;
-        let chosen = (indices.len() < info.files.len()).then(|| {
+        // Ordered: kept even with every file selected (the order is the point).
+        let order = (sel.ordered && indices.len() > 1)
+            .then(|| selection::Order::new(selection::order_of(&sel, &indices)));
+        let chosen = (indices.len() < info.files.len() || order.is_some()).then(|| {
             let record = selection::created_stubs(
                 &layout.output_folder,
                 &info,
                 &indices,
                 &Default::default(),
             );
-            Arc::new(Chosen::new(&info, indices, record))
+            Arc::new(Chosen::new(&info, indices, record).ordered(&info, order))
         });
         // Never over existing files: puppy wrote nothing at this path while choosing.
         let mut opts = self
             .shared
             .add_options(&layout, true, limit, false, trackers)?;
-        opts.only_files = chosen.as_ref().map(|c| info.lib_indices(&c.indices));
+        opts.only_files = chosen.as_ref().map(|c| c.lib_only(&info));
         // What librqbit creates if the add fails half-way (it creates the files one by
         // one and stops at one already there): removed again, if still empty.
         let missing: Vec<PathBuf> = info

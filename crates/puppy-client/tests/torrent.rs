@@ -551,6 +551,7 @@ fn select(id: DownloadId, indices: &[usize]) -> Request {
         selection: Selection {
             indices: indices.to_vec(),
             globs: Vec::new(),
+            ordered: false,
         },
     }
 }
@@ -1082,6 +1083,7 @@ async fn bad_preselection_of_a_torrent_file_fails_up_front() {
         selection: Selection {
             indices: vec![98],
             globs: Vec::new(),
+            ordered: false,
         },
     };
     match c.add(req, false, None).await {
@@ -1099,6 +1101,7 @@ async fn bad_preselection_of_a_torrent_file_fails_up_front() {
         selection: Selection {
             indices: Vec::new(),
             globs: vec!["*.mkv".into()],
+            ordered: false,
         },
     };
     assert!(matches!(

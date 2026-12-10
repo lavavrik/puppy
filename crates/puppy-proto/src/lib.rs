@@ -932,6 +932,7 @@ mod tests {
                 selection: Selection {
                     indices: vec![0],
                     globs: vec!["*.txt".into()],
+                    ordered: true,
                 },
             },
             Request::SetSeed {

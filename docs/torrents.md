@@ -46,7 +46,12 @@ Things to know about v1:
   (a folder tree with checkboxes; `Space` toggles, `a`/`n` all/none, `/`
   filters by path, `←`/`→` fold, `Enter` (or `y`) confirms; with a filter,
   `a`/`n` act on the shown files). `Esc` leaves it
-  waiting; `c` reopens it. The folder layout is fixed when the torrent starts
+  waiting; `c` reopens it. By default the picker's files download **one at
+  a time, top to bottom** (folders first, as the list shows them): the next
+  file starts only once the one before it is complete. This can be slower on
+  thin swarms; `o` (or a click on "one at a time, in list order") turns it
+  off, so every selected file downloads at once. The order survives a
+  restart. The folder layout is fixed when the torrent starts
   waiting: if a file of it appears on disk meanwhile, choosing fails and the
   torrent must be removed and added again.
 - **Piece map**: the detail pane shows the exact set of verified pieces, read

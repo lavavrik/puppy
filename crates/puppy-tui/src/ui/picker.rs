@@ -9,7 +9,7 @@
 //! │ ▸ ☑ S02                                                     350.0 MiB  │
 //! │   ☑ notes.txt                                           4     1.0 MiB  │
 //! │                                                                        │
-//! │                                                         [ Download ]   │
+//! │ ☑ one at a time, in list order                          [ Download ]   │
 //! ╰────────────────────────────────────────────────────────────────────────╯
 //! ```
 
@@ -42,6 +42,10 @@ const ERROR_LINES: usize = 2;
 pub const TITLE: &str = "Choose files — ";
 pub const LOADING: &str = "loading the file list…";
 pub const BUTTON: &str = "[ Download ]";
+/// The download order toggle: one file at a time, top to bottom.
+pub const ORDERED: &str = "one at a time, in list order";
+/// [`ORDERED`] where room is short.
+pub const ORDERED_SHORT: &str = "in order";
 pub const SENDING: &str = "choosing…";
 pub const TOO_SMALL: &str = "terminal too small for the file picker";
 
@@ -334,8 +338,41 @@ fn draw_picker(
     let left = note
         .map(|n| (n, t.style(Token::Warn)))
         .or_else(|| (!totals_in_title && !p.loading).then(|| (totals.trim().to_string(), dim)));
+    let mut lx = x0;
+    if !p.loading {
+        // The short label when the full one would squeeze the note or the totals.
+        let room = bx.saturating_sub(x0 + 2);
+        let after = left.as_ref().map_or(0, |(s, _)| width(s) + 3);
+        let label = if 2 + width(ORDERED) + after <= room {
+            ORDERED
+        } else {
+            ORDERED_SHORT
+        };
+        // The download order toggle (`o`, or a click).
+        let (mark, mark_tok) = if p.ordered {
+            ("☑", Token::Accent)
+        } else {
+            ("☐", Token::Dim)
+        };
+        let label_tok = if p.ordered { Token::Text } else { Token::Dim };
+        let used = spans(
+            buf,
+            lx,
+            y,
+            bx.saturating_sub(lx + 2),
+            &[
+                (mark, t.style(mark_tok)),
+                (" ", Style::new()),
+                (label, t.style(label_tok)),
+            ],
+        );
+        if used > 0 {
+            hits.push((Rect::new(lx, y, used, 1), HitTarget::PopupCheckbox));
+            lx += used + 3;
+        }
+    }
     if let Some((s, style)) = left {
-        text(buf, x0, y, bx.saturating_sub(x0 + 2), &s, style);
+        text(buf, lx, y, bx.saturating_sub(lx + 2), &s, style);
     }
     if !p.loading {
         text(buf, bx, y, bw, label, label_style);

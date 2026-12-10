@@ -45,6 +45,7 @@ fn sel(indices: &[usize], globs: &[&str]) -> Selection {
     Selection {
         indices: indices.to_vec(),
         globs: globs.iter().map(|g| g.to_string()).collect(),
+        ordered: false,
     }
 }
 
@@ -794,4 +795,193 @@ async fn limit_set_while_choosing_reaches_the_real_add() {
     env.wait_state(1, DownloadState::Completed).await;
     let took = started.elapsed();
     assert!(took >= Duration::from_millis(2000), "not limited: {took:?}");
+}
+
+/// Whether `path` holds none of its data yet (missing, empty or zeros: librqbit may
+/// size a file before it writes it).
+fn untouched(path: &Path) -> bool {
+    std::fs::read(path).map_or(true, |b| b.iter().all(|&x| x == 0))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ordered_selection_downloads_one_file_at_a_time() {
+    let seeder = Seeder::start(TREE).await;
+    let mut env = Env::new(vec![seeder.addr]).await;
+    let mut events = env.engine.subscribe();
+    env.add(1, env.torrent_req(&seeder, FileChoice::Ask))
+        .await
+        .unwrap();
+    env.wait_state(1, DownloadState::ChoosingFiles).await;
+    // Slow enough that the poll task (every ~500 ms) sees each file finish.
+    env.engine.set_download_limit(1, Some(48 * 1024)).unwrap();
+    let listed = env.engine.list_files(1).await.unwrap();
+    // Every file, last first, minus the one left out.
+    let order: Vec<usize> = listed
+        .iter()
+        .rev()
+        .filter(|f| !f.path.ends_with("s2/info.txt"))
+        .map(|f| f.index)
+        .collect();
+    let rel = |i: usize| {
+        let p = &listed[i].path;
+        p.strip_prefix(&format!("{MULTI_NAME}/"))
+            .unwrap_or(p)
+            .to_string()
+    };
+    let len = |r: &str| TREE.iter().find(|(p, _)| *p == r).unwrap().1;
+    env.engine
+        .select_files(
+            1,
+            Selection {
+                indices: order.clone(),
+                globs: Vec::new(),
+                ordered: true,
+            },
+        )
+        .await
+        .unwrap();
+    env.engine.resume(1).await.unwrap();
+
+    // Files later in the order hold no data until every earlier one is complete.
+    let deadline = Instant::now() + TIMEOUT;
+    let folder = env.folder();
+    loop {
+        let st = env.engine.status(1).unwrap();
+        let complete: Vec<bool> = order
+            .iter()
+            .map(|&i| {
+                let r = rel(i);
+                std::fs::read(folder.join(&r)).is_ok_and(|b| b == support::content(&r, len(&r)))
+            })
+            .collect();
+        for (k, &i) in order.iter().enumerate() {
+            let earlier_done = complete[..k].iter().all(|&c| c);
+            assert!(
+                earlier_done || untouched(&folder.join(rel(i))),
+                "{} has data before the files ahead of it are complete ({complete:?})",
+                rel(i)
+            );
+        }
+        if st.state == DownloadState::Completed {
+            assert!(complete.iter().all(|&c| c), "{complete:?}");
+            break;
+        }
+        assert!(
+            !complete.iter().all(|&c| c) || Instant::now() < deadline,
+            "complete on disk but {st:?}"
+        );
+        assert!(Instant::now() < deadline, "timed out: {st:?} {complete:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let want: Vec<String> = order.iter().map(|&i| rel(i)).collect();
+    let want: Vec<&str> = want.iter().map(String::as_str).collect();
+    let st = env.engine.status(1).unwrap();
+    assert_eq!(st.total_bytes, Some(size_of(&want)));
+    assert_eq!(st.done_bytes, size_of(&want));
+    assert_only(&folder, &want);
+
+    // One completion, not one per file.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let mut completions = 0;
+    while let Ok(ev) = events.try_recv() {
+        if matches!(ev, puppy_core::engine::EngineEvent::Completed { id: 1 }) {
+            completions += 1;
+        }
+    }
+    assert_eq!(completions, 1);
+
+    // The order (every file given to librqbit by now) survives a restart.
+    let sidecar = std::fs::read_to_string(env.selection_file(1)).unwrap();
+    assert!(sidecar.contains("\"order\""), "{sidecar}");
+    let path = st.path.clone();
+    let req = env.torrent_req(&seeder, FileChoice::Ask);
+    env.restart().await;
+    env.restore(1, req, &path).await;
+    let st = env.wait_state(1, DownloadState::Completed).await;
+    assert_eq!(st.done_bytes, size_of(&want));
+}
+
+/// Waits for download 1 to complete, checking all along that no file of `order`
+/// (relative paths) holds data before every file ahead of it is complete.
+async fn complete_in_order(env: &Env, order: &[&str]) -> DownloadStatus {
+    let len = |r: &str| TREE.iter().find(|(p, _)| *p == r).unwrap().1;
+    let deadline = Instant::now() + TIMEOUT;
+    let folder = env.folder();
+    loop {
+        let st = env.engine.status(1).unwrap();
+        let complete: Vec<bool> = order
+            .iter()
+            .map(|r| std::fs::read(folder.join(r)).is_ok_and(|b| b == support::content(r, len(r))))
+            .collect();
+        for (k, r) in order.iter().enumerate() {
+            assert!(
+                complete[..k].iter().all(|&c| c) || untouched(&folder.join(r)),
+                "{r} has data before the files ahead of it are complete ({complete:?})"
+            );
+        }
+        if st.state == DownloadState::Completed {
+            assert!(complete.iter().all(|&c| c), "{complete:?}");
+            return st;
+        }
+        assert!(Instant::now() < deadline, "timed out: {st:?} {complete:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ordered_selection_survives_a_restart_and_deletes_like_any() {
+    let seeder = Seeder::start(TREE).await;
+    let mut env = Env::new(vec![seeder.addr]).await;
+    env.add(1, env.torrent_req(&seeder, FileChoice::Ask))
+        .await
+        .unwrap();
+    env.wait_state(1, DownloadState::ChoosingFiles).await;
+    env.engine.set_download_limit(1, Some(32 * 1024)).unwrap();
+    // Every file (as the picker sends them), the biggest first.
+    let first = env.indices_of(1, &["s1/e01.mkv"]).await;
+    let rest: Vec<usize> = (0..TREE.len()).filter(|i| !first.contains(i)).collect();
+    let order: Vec<usize> = first.iter().chain(&rest).copied().collect();
+    let listed = env.engine.list_files(1).await.unwrap();
+    let rels: Vec<String> = order
+        .iter()
+        .map(|&i| {
+            let p = &listed[i].path;
+            p.strip_prefix(&format!("{MULTI_NAME}/"))
+                .unwrap_or(p)
+                .to_string()
+        })
+        .collect();
+    let rels: Vec<&str> = rels.iter().map(String::as_str).collect();
+    env.engine
+        .select_files(
+            1,
+            Selection {
+                indices: order.clone(),
+                globs: Vec::new(),
+                ordered: true,
+            },
+        )
+        .await
+        .unwrap();
+    env.engine.resume(1).await.unwrap();
+    // Restarted once the second file has started.
+    let deadline = Instant::now() + TIMEOUT;
+    while !std::fs::read_to_string(env.selection_file(1))
+        .unwrap()
+        .contains("\"enabled\":2")
+    {
+        assert!(Instant::now() < deadline, "the second file never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let path = env.engine.status(1).unwrap().path;
+    let req = env.torrent_req(&seeder, FileChoice::Ask);
+    env.restart().await;
+    env.restore(1, req, &path).await;
+    env.engine.resume(1).await.unwrap();
+    let st = complete_in_order(&env, &rels).await;
+    assert_eq!(st.done_bytes, size_of(&rels));
+
+    // Every file chosen, ordered: deleting removes the torrent's folder as usual.
+    env.engine.remove(1, true).await.unwrap();
+    assert!(!env.folder().exists(), "{:?}", walk(&env.out()));
 }

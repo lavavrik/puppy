@@ -275,6 +275,8 @@ fn popup_hints(p: &Popup) -> Vec<Hint> {
                 hint("/", "filter", Some('/')),
                 hint("←→", "fold", None),
                 hint("Esc", "close", Some(ESC)),
+                // Last: dropped first on narrow screens (`?` lists them).
+                hint("o", "order", Some('o')),
             ]);
             v
         }

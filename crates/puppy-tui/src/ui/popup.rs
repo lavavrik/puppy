@@ -54,6 +54,7 @@ const HELP: &[(&str, &str)] = &[
     ("a, n", "all / none (only the shown files when filtering)"),
     ("←, →", "fold / unfold a folder"),
     ("/", "filter by path"),
+    ("o", "one file at a time, in list order (on/off)"),
     ("Enter, y", "download the selected files"),
     ("", "Queue & limits"),
     ("K, Shift+↑", "move up in the queue"),
