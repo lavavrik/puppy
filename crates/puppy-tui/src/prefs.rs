@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::app::Split;
+use crate::app::{PickerSize, Split};
 
 /// The file's name in puppy's data directory.
 pub const FILE_NAME: &str = "tui.toml";
@@ -16,6 +16,8 @@ pub const FILE_NAME: &str = "tui.toml";
 pub struct Prefs {
     /// Where the divider between the list and the detail pane sits.
     pub split: Split,
+    /// The file picker's size, once resized.
+    pub picker: PickerSize,
 }
 
 /// The prefs in `path`; the defaults when it is missing or unreadable (nothing here is
@@ -26,6 +28,7 @@ pub fn load(path: &Path) -> Prefs {
     };
     let mut prefs: Prefs = toml::from_str(&text).unwrap_or_default();
     prefs.split = prefs.split.sanitized();
+    prefs.picker = prefs.picker.sanitized();
     prefs
 }
 
@@ -58,11 +61,16 @@ mod tests {
             wide: true,
         };
         prefs.split.set_list_len(wide, 70);
+        prefs.picker = PickerSize {
+            width: Some(120),
+            height: Some(30),
+        };
         save(&path, &prefs).unwrap();
         save(&path, &prefs).unwrap();
         let back = load(&path);
         assert_eq!(back, prefs);
         assert_eq!(back.split.list_width(160), 70);
+        assert_eq!(back.picker.width, Some(120));
         assert_eq!(
             std::fs::read_dir(dir.path()).unwrap().count(),
             1,
@@ -84,5 +92,14 @@ mod tests {
         // Unknown keys (from a newer puppy) are ignored.
         std::fs::write(&path, "future = true\n[split]\nnarrow = 5000\n").unwrap();
         assert_eq!(load(&path).split.detail_height(40), Some(20));
+        // Too small to draw: dropped.
+        std::fs::write(&path, "[picker]\nwidth = 3\nheight = 40\n").unwrap();
+        assert_eq!(
+            load(&path).picker,
+            PickerSize {
+                width: None,
+                height: Some(40)
+            }
+        );
     }
 }

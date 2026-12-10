@@ -8,8 +8,99 @@ use std::collections::HashSet;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use puppy_core::types::{DownloadId, Selection, TorrentFile};
 
+use ratatui::layout::Rect;
+use serde::{Deserialize, Serialize};
+
 use super::Cmd;
 use super::input::TextInput;
+
+/// The picker is never narrower than this (or shorter than [`MIN_HEIGHT`]); with less
+/// room it is not drawn.
+pub const MIN_WIDTH: u16 = 30;
+pub const MIN_HEIGHT: u16 = 6;
+/// Columns (rows) a resize key moves the picker's size by: one on each side, so it
+/// stays centered.
+const RESIZE_STEP: i32 = 2;
+
+/// The picker's size as the user set it (dragging its border, or `<` `>` `-` `+`);
+/// `None`: fitted to the window and the list. It stays centered either way. Kept in
+/// the dashboard's prefs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PickerSize {
+    pub width: Option<u16>,
+    pub height: Option<u16>,
+}
+
+impl PickerSize {
+    /// Without sizes too small to draw (a hand-edited or damaged file).
+    pub fn sanitized(self) -> Self {
+        Self {
+            width: self.width.filter(|&w| w >= MIN_WIDTH),
+            height: self.height.filter(|&h| h >= MIN_HEIGHT),
+        }
+    }
+}
+
+/// The picker as last drawn (set by drawing): where it is and how large it may get.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PickerFrame {
+    pub rect: Rect,
+    pub max_width: u16,
+    pub max_height: u16,
+}
+
+impl PickerFrame {
+    /// The size that puts the picker's nearest border under `(x, y)`, the picker
+    /// keeping its center.
+    pub fn size_at(&self, x: u16, y: u16) -> (i32, i32) {
+        let span = |p: u16, start: u16, len: u16| {
+            let (p, twice_center) = (i32::from(p), 2 * i32::from(start) + i32::from(len));
+            (2 * (p + 1) - twice_center).max(twice_center - 2 * p)
+        };
+        (
+            span(x, self.rect.x, self.rect.width),
+            span(y, self.rect.y, self.rect.height),
+        )
+    }
+
+    /// `w`, `h` within what fits.
+    pub fn clamp(&self, w: i32, h: i32) -> (u16, u16) {
+        let fit = |v: i32, min: u16, max: u16| {
+            u16::try_from(v.clamp(i32::from(min), i32::from(max.max(min)))).unwrap_or(min)
+        };
+        (
+            fit(w, MIN_WIDTH, self.max_width),
+            fit(h, MIN_HEIGHT, self.max_height),
+        )
+    }
+
+    /// The size after a resize key (`<` `>` width, `-` `+`/`=` height) from `set` (the
+    /// size set so far, else as drawn); `None`: not a resize key.
+    pub fn resized(&self, set: PickerSize, key: char) -> Option<(u16, u16)> {
+        let (dw, dh) = match key {
+            '<' => (-RESIZE_STEP, 0),
+            '>' => (RESIZE_STEP, 0),
+            '-' | '_' => (0, -RESIZE_STEP),
+            '+' | '=' => (0, RESIZE_STEP),
+            _ => return None,
+        };
+        let (w, h) = (
+            set.width.unwrap_or(self.rect.width),
+            set.height.unwrap_or(self.rect.height),
+        );
+        Some(self.clamp(i32::from(w) + dw, i32::from(h) + dh))
+    }
+}
+
+/// While a border of the picker is dragged: which way it resizes, and how far the
+/// pointer was from the border when pressed (so the picker does not jump).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EdgeGrab {
+    pub horizontal: bool,
+    pub vertical: bool,
+    pub offset: (i32, i32),
+}
 
 /// Enter with nothing selected.
 pub const PICK_NONE: &str = "select at least one file";

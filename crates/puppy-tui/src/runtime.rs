@@ -214,7 +214,7 @@ pub fn termination_signals() -> impl Stream<Item = Msg> + Send + Unpin + 'static
 
 /// The loop; `live`, when given, says whether the terminal is still in dashboard
 /// mode (after the panic hook restored it, drawing would scribble over the shell).
-/// The split is saved to `prefs` when it changes (once a drag is let go) and on the
+/// The split and the picker's size are saved to `prefs` when they change (once a drag is let go) and on the
 /// way out.
 async fn run_loop<B: Backend>(
     api: Arc<dyn DaemonApi>,
@@ -232,6 +232,7 @@ async fn run_loop<B: Backend>(
     let mut app = App::new(theme);
     let mut saved = prefs.map(prefs::load).unwrap_or_default();
     app.split = saved.split;
+    app.picker_size = saved.picker;
     app.now_unix = unix_now();
     let size = terminal.size().map_err(term_err)?;
     app.update(Msg::Resize(size.width, size.height), start.into_std());
@@ -334,7 +335,10 @@ async fn run_loop<B: Backend>(
 /// Writes the prefs to `path` if they changed since `saved`. A failure is not worth
 /// interrupting anyone over: the next change tries again.
 fn save_prefs(path: Option<&Path>, app: &App, saved: &mut Prefs) {
-    let now = Prefs { split: app.split };
+    let now = Prefs {
+        split: app.split,
+        picker: app.picker_size,
+    };
     if let Some(path) = path
         && now != *saved
         && prefs::save(path, &now).is_ok()

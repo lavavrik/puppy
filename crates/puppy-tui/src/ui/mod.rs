@@ -40,6 +40,7 @@ const FOOTER_ROWS: u16 = 2;
 pub fn draw(app: &mut App, f: &mut Frame) {
     app.hits.clear();
     app.panes = None;
+    app.picker_frame = None;
     let area = f.area();
     let cursor = draw_into(app, f.buffer_mut(), area);
     if let Some(pos) = cursor {

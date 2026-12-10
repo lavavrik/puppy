@@ -24,7 +24,7 @@ pub use forms::{AddField, AddForm, GlobalLimitsForm, LimitForm, SeedForm};
 pub use history::History;
 pub use input::TextInput;
 pub use keys::KeyAction;
-pub use picker::{Picker, PickerOutcome};
+pub use picker::{EdgeGrab, Picker, PickerFrame, PickerOutcome, PickerSize};
 pub use split::{Panes, Split};
 
 use crate::theme::Theme;
@@ -177,6 +177,12 @@ pub enum HitTarget {
     PickerRow(usize),
     /// A picker folder's fold arrow (row index).
     PickerFold(usize),
+    /// The picker's border: dragging it resizes the picker (`horizontal`: the left or
+    /// right side; `vertical`: the top or bottom; a corner: both).
+    PickerEdge {
+        horizontal: bool,
+        vertical: bool,
+    },
 }
 
 pub type HitMap = Vec<(Rect, HitTarget)>;
@@ -431,6 +437,14 @@ pub struct App {
     drag: Option<i32>,
     /// The last press on the divider, for double-click (reset) detection.
     divider_click: Option<Instant>,
+    /// The picker's size as the user set it.
+    pub picker_size: PickerSize,
+    /// The picker as last drawn (set by drawing; `None` when it is not shown).
+    pub picker_frame: Option<PickerFrame>,
+    /// While a border of the picker is dragged.
+    picker_drag: Option<EdgeGrab>,
+    /// The last press on the picker's border, for double-click (reset) detection.
+    edge_click: Option<Instant>,
     /// Wall-clock Unix seconds for "retry in m:ss" (the runtime sets it before each
     /// [`Msg::Tick`]; `update` itself never reads a clock).
     pub now_unix: u64,
@@ -485,6 +499,10 @@ impl App {
             panes: None,
             drag: None,
             divider_click: None,
+            picker_size: PickerSize::default(),
+            picker_frame: None,
+            picker_drag: None,
+            edge_click: None,
             now_unix: 0,
             ticks: 0,
             help_scroll: 0,
@@ -500,10 +518,10 @@ impl App {
         }
     }
 
-    /// Whether the divider is being dragged (the runtime saves the split once it is
-    /// let go).
+    /// Whether the divider or the picker's border is being dragged (the runtime saves
+    /// the prefs once it is let go).
     pub fn dragging(&self) -> bool {
-        self.drag.is_some()
+        self.drag.is_some() || self.picker_drag.is_some()
     }
 
     /// Downloads matching the filter, in daemon order.
@@ -686,7 +704,9 @@ impl App {
                 // The regions are stale until the next frame.
                 self.hits.clear();
                 self.panes = None;
+                self.picker_frame = None;
                 self.drag = None;
+                self.picker_drag = None;
                 Vec::new()
             }
             Msg::Tick => self.on_tick(now),
@@ -1171,6 +1191,7 @@ impl App {
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.drag = None;
+                self.picker_drag = None;
                 if let Some(HitTarget::FooterKey(c)) =
                     self.hit_at(x, y, |t| matches!(t, HitTarget::FooterKey(_)))
                 {
@@ -1184,6 +1205,36 @@ impl App {
                 }
                 if popup {
                     self.last_click = None;
+                    if let (
+                        Some(HitTarget::PickerEdge {
+                            horizontal,
+                            vertical,
+                        }),
+                        Some(frame),
+                    ) = (
+                        self.hit_at(x, y, |t| matches!(t, HitTarget::PickerEdge { .. })),
+                        self.picker_frame,
+                    ) {
+                        let double = matches!(self.edge_click,
+                            Some(at) if now.saturating_duration_since(at) <= DOUBLE_CLICK);
+                        if double {
+                            self.edge_click = None;
+                            self.picker_size = PickerSize::default();
+                        } else {
+                            self.edge_click = Some(now);
+                            let (w, h) = frame.size_at(x, y);
+                            self.picker_drag = Some(EdgeGrab {
+                                horizontal,
+                                vertical,
+                                offset: (
+                                    i32::from(frame.rect.width) - w,
+                                    i32::from(frame.rect.height) - h,
+                                ),
+                            });
+                        }
+                        return Vec::new();
+                    }
+                    self.edge_click = None;
                     let hit = self.hit_at(x, y, |t| {
                         matches!(
                             t,
@@ -1256,6 +1307,18 @@ impl App {
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
+                if let (Some(g), Some(frame)) = (self.picker_drag, self.picker_frame) {
+                    self.edge_click = None;
+                    let (w, h) = frame.size_at(x, y);
+                    let (w, h) = frame.clamp(w + g.offset.0, h + g.offset.1);
+                    if g.horizontal {
+                        self.picker_size.width = Some(w);
+                    }
+                    if g.vertical {
+                        self.picker_size.height = Some(h);
+                    }
+                    return Vec::new();
+                }
                 if let (Some(grab), Some(p)) = (self.drag, self.panes) {
                     self.divider_click = None;
                     self.split.drag(p, p.along(x, y), grab);
@@ -1264,6 +1327,7 @@ impl App {
             }
             MouseEventKind::Up(MouseButton::Left) => {
                 self.drag = None;
+                self.picker_drag = None;
                 Vec::new()
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -1481,6 +1545,29 @@ impl App {
         };
         // The picker stays open while its selection is sent (a refusal shows in it).
         if let Popup::Picker(p) = popup {
+            // Resize keys (not while typing a filter): `0` fits it again.
+            if !p.filtering
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                && let KeyCode::Char(c) = key.code
+            {
+                if c == '0' {
+                    self.picker_size = PickerSize::default();
+                    return Vec::new();
+                }
+                if let Some((w, h)) = self
+                    .picker_frame
+                    .and_then(|f| f.resized(self.picker_size, c))
+                {
+                    if matches!(c, '<' | '>') {
+                        self.picker_size.width = Some(w);
+                    } else {
+                        self.picker_size.height = Some(h);
+                    }
+                    return Vec::new();
+                }
+            }
             return match p.handle_key(&key) {
                 Some(PickerOutcome::Close) => {
                     self.mode = Mode::Normal;

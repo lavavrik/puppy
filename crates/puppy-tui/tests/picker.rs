@@ -872,3 +872,99 @@ fn picker_downloads_in_list_order_unless_turned_off() {
     a.update(ch('o'), now);
     assert_eq!(a.update(key(KeyCode::Enter), now), want(false));
 }
+
+fn mouse(kind: MouseEventKind, x: u16, y: u16) -> Msg {
+    Msg::Mouse(MouseEvent {
+        kind,
+        column: x,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+#[test]
+fn picker_resizes_around_its_center() {
+    let (mut a, now) = picker_app();
+    let frame = |a: &mut App| {
+        render(a, 160, 40);
+        a.picker_frame.expect("picker drawn").rect
+    };
+    let center = |r: ratatui::layout::Rect| (2 * r.x + r.width, 2 * r.y + r.height);
+    let start = frame(&mut a);
+    assert_eq!(start.width, 100, "fitted by default");
+    let c = center(start);
+
+    // Keys: two columns (rows) at a time, one on each side.
+    a.update(ch('>'), now);
+    a.update(ch('+'), now);
+    let r = frame(&mut a);
+    assert_eq!((r.width, r.height), (start.width + 2, start.height + 2));
+    assert_eq!(center(r), c);
+    a.update(ch('<'), now);
+    a.update(ch('<'), now);
+    let r = frame(&mut a);
+    assert_eq!(r.width, start.width - 2);
+
+    // Dragging the right border 5 columns out widens it by 10, still centered.
+    let r = frame(&mut a);
+    let (x, y) = (r.right() - 1, r.y + r.height / 2);
+    a.update(mouse(MouseEventKind::Down(MouseButton::Left), x, y), now);
+    assert!(a.dragging());
+    a.update(
+        mouse(MouseEventKind::Drag(MouseButton::Left), x + 5, y),
+        now,
+    );
+    let wide = frame(&mut a);
+    assert_eq!(wide.width, r.width + 10);
+    assert_eq!(wide.height, r.height, "a side resizes the width only");
+    assert_eq!(center(wide), c);
+    // The bottom border: taller.
+    let (x, y) = (wide.x + 10, wide.bottom() - 1);
+    a.update(mouse(MouseEventKind::Down(MouseButton::Left), x, y), now);
+    a.update(
+        mouse(MouseEventKind::Drag(MouseButton::Left), x, y + 3),
+        now,
+    );
+    a.update(mouse(MouseEventKind::Up(MouseButton::Left), x, y + 3), now);
+    assert!(!a.dragging());
+    let tall = frame(&mut a);
+    assert_eq!((tall.width, tall.height), (wide.width, wide.height + 6));
+    // The list fills it: rows below the files are blank, the button at the bottom.
+    let rows = render(&mut a, 160, 40);
+    assert!(rows[usize::from(tall.bottom() - 2)].contains("[ Download ]"));
+    // Never past the window.
+    a.update(
+        mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            tall.bottom() - 1,
+        ),
+        now,
+    );
+    a.update(
+        mouse(MouseEventKind::Drag(MouseButton::Left), 200, 200),
+        now,
+    );
+    a.update(mouse(MouseEventKind::Up(MouseButton::Left), 200, 200), now);
+    let r = frame(&mut a);
+    assert!(r.width <= 158 && r.bottom() <= 40, "{r:?}");
+    assert_eq!(
+        a.picker_size.width,
+        Some(wide.width),
+        "a bottom drag keeps the width"
+    );
+    // `0` fits it again; so does a double click on the border.
+    a.update(ch('0'), now);
+    assert_eq!(frame(&mut a), start);
+    a.update(ch('>'), now);
+    let r = frame(&mut a);
+    let (x, y) = (r.x, r.y + 3);
+    a.update(mouse(MouseEventKind::Down(MouseButton::Left), x, y), now);
+    a.update(mouse(MouseEventKind::Up(MouseButton::Left), x, y), now);
+    a.update(mouse(MouseEventKind::Down(MouseButton::Left), x, y), now);
+    assert_eq!(frame(&mut a), start);
+    assert!(
+        matches!(a.mode, Mode::Popup(Popup::Picker(_))),
+        "still open"
+    );
+}

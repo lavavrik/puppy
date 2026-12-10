@@ -23,16 +23,14 @@ use unicode_width::UnicodeWidthStr;
 
 use super::popup::frame;
 use super::{panel, spans, text, width, wrap};
-use crate::app::picker::Check;
-use crate::app::{App, HitTarget, Mode, Popup};
+use crate::app::picker::{Check, MIN_HEIGHT, MIN_WIDTH};
+use crate::app::{App, HitTarget, Mode, PickerFrame, Popup};
 use crate::format;
 use crate::theme::Token;
 
-/// The picker is at most this wide (wider than the form popups: paths are long).
+/// The picker is at most this wide until resized (wider than the form popups: paths
+/// are long).
 pub const PICKER_MAX_WIDTH: u16 = 100;
-/// Narrower than this (or shorter than [`MIN_HEIGHT`]) and the picker is not drawn.
-const MIN_WIDTH: u16 = 30;
-const MIN_HEIGHT: u16 = 6;
 /// The size column (`1023.9 MiB`).
 const SIZE_W: u16 = 10;
 /// From this content width on, files show their 1-based number.
@@ -49,11 +47,19 @@ pub const ORDERED_SHORT: &str = "in order";
 pub const SENDING: &str = "choosing…";
 pub const TOO_SMALL: &str = "terminal too small for the file picker";
 
-/// Draws the picker over `region` (above the footer), centered in `area`; returns the
-/// filter's cursor while it is typed into.
+/// Draws the picker over `region` (above the footer), centered in `area`, at the size
+/// the user set (else fitted); returns the filter's cursor while it is typed into.
 pub(super) fn draw(app: &mut App, buf: &mut Buffer, region: Rect, area: Rect) -> Option<Position> {
     let t = app.theme;
-    let w = PICKER_MAX_WIDTH.min(area.width.saturating_sub(4));
+    let max_width = area.width.saturating_sub(2);
+    let w = match app.picker_size.width {
+        Some(w) => w.clamp(MIN_WIDTH, max_width.max(MIN_WIDTH)).min(max_width),
+        None => PICKER_MAX_WIDTH.min(area.width.saturating_sub(4)),
+    };
+    let height = app
+        .picker_size
+        .height
+        .map(|h| h.clamp(MIN_HEIGHT, region.height.max(MIN_HEIGHT)));
     if w < MIN_WIDTH || region.height < MIN_HEIGHT {
         // Still modal: say why nothing shows.
         if region.height > 0 && area.width > 0 {
@@ -75,12 +81,48 @@ pub(super) fn draw(app: &mut App, buf: &mut Buffer, region: Rect, area: Rect) ->
     };
     // Drawing takes the hit list while it holds the picker.
     let mut hits = std::mem::take(&mut app.hits);
-    let cursor = match &mut app.mode {
-        Mode::Popup(Popup::Picker(p)) => draw_picker(&t, p, note, &mut hits, buf, region, area, w),
+    let drawn = match &mut app.mode {
+        Mode::Popup(Popup::Picker(p)) => Some(draw_picker(
+            &t, p, note, &mut hits, buf, region, area, w, height,
+        )),
         _ => None,
     };
     app.hits = hits;
+    let (cursor, rect) = drawn?;
+    app.picker_frame = Some(PickerFrame {
+        rect,
+        max_width,
+        max_height: region.height,
+    });
+    edges(&mut app.hits, rect);
     cursor
+}
+
+/// The picker's border as resize handles (corners resize both ways).
+fn edges(hits: &mut crate::app::HitMap, r: Rect) {
+    if r.width < 2 || r.height < 2 {
+        return;
+    }
+    let (right, bottom) = (r.right() - 1, r.bottom() - 1);
+    let side = HitTarget::PickerEdge {
+        horizontal: true,
+        vertical: false,
+    };
+    let end = HitTarget::PickerEdge {
+        horizontal: false,
+        vertical: true,
+    };
+    let corner = HitTarget::PickerEdge {
+        horizontal: true,
+        vertical: true,
+    };
+    hits.push((Rect::new(r.x, r.y, 1, r.height), side));
+    hits.push((Rect::new(right, r.y, 1, r.height), side));
+    hits.push((Rect::new(r.x, r.y, r.width, 1), end));
+    hits.push((Rect::new(r.x, bottom, r.width, 1), end));
+    for (x, y) in [(r.x, r.y), (right, r.y), (r.x, bottom), (right, bottom)] {
+        hits.push((Rect::new(x, y, 1, 1), corner));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -93,7 +135,8 @@ fn draw_picker(
     region: Rect,
     area: Rect,
     w: u16,
-) -> Option<Position> {
+    height: Option<u16>,
+) -> (Option<Position>, Rect) {
     let t = *t;
     let rows = p.rows();
     let matching = p.matches();
@@ -119,8 +162,18 @@ fn draw_picker(
     } else {
         u16::try_from(rows.len()).unwrap_or(u16::MAX).max(1)
     };
-    let list_h = wanted.min(max_inner.saturating_sub(fixed)).max(1);
-    let spacer = u16::from(list_h + fixed < max_inner);
+    let (list_h, spacer) = match height {
+        // As tall as set: the list takes what the rest leaves.
+        Some(h) => {
+            let inner = h.min(region.height) - 2;
+            let spacer = u16::from(inner >= fixed + 2);
+            (inner.saturating_sub(fixed + spacer).max(1), spacer)
+        }
+        None => {
+            let list_h = wanted.min(max_inner.saturating_sub(fixed)).max(1);
+            (list_h, u16::from(list_h + fixed < max_inner))
+        }
+    };
     let rect = frame(region, area, w, 2 + fixed + list_h + spacer);
 
     // Title: the name on the left, the selected totals on the right when both fit.
@@ -380,7 +433,7 @@ fn draw_picker(
     if !p.loading && !p.submitting {
         hits.push((Rect::new(bx, y, bw, 1), HitTarget::PopupButton));
     }
-    cursor
+    (cursor, rect)
 }
 
 /// Thumb over the picker's right border, beside the list rows.

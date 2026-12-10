@@ -55,6 +55,7 @@ const HELP: &[(&str, &str)] = &[
     ("←, →", "fold / unfold a folder"),
     ("/", "filter by path"),
     ("o", "one file at a time, in list order (on/off)"),
+    ("<, >, -, +", "resize (or drag the border); 0 fits it again"),
     ("Enter, y", "download the selected files"),
     ("", "Queue & limits"),
     ("K, Shift+↑", "move up in the queue"),

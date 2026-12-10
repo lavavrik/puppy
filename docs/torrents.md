@@ -45,7 +45,9 @@ Things to know about v1:
   ask: once a multi-file torrent's contents are known the file picker opens
   (a folder tree with checkboxes; `Space` toggles, `a`/`n` all/none, `/`
   filters by path, `←`/`→` fold, `Enter` (or `y`) confirms; with a filter,
-  `a`/`n` act on the shown files). `Esc` leaves it
+  `a`/`n` act on the shown files; drag its border, or `<`/`>` and `-`/`+`,
+  to resize it around its center, `0` or a double click on the border to fit
+  it again; the size is remembered). `Esc` leaves it
   waiting; `c` reopens it. By default the picker's files download **one at
   a time, top to bottom** (folders first, as the list shows them): the next
   file starts only once the one before it is complete. This can be slower on
