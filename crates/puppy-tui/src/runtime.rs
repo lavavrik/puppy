@@ -254,6 +254,11 @@ async fn run_loop<B: Backend>(
 
     let mut input_open = true;
     let mut dirty = true;
+    // The next frame is drawn in full (after a resize): ratatui only sends the cells
+    // that changed since its last frame, and a terminal may blank or move cells when
+    // its window is resized, even back to the size ratatui knows (it then clears
+    // nothing itself).
+    let mut repaint = false;
     let mut last_draw: Option<Instant> = None;
     // Far enough to never fire.
     let never = start + Duration::from_secs(86_400 * 365);
@@ -286,6 +291,9 @@ async fn run_loop<B: Backend>(
             }
             _ = sleep_until(draw_at), if dirty => {
                 if can_draw() {
+                    if std::mem::take(&mut repaint) {
+                        terminal.clear().map_err(term_err)?;
+                    }
                     terminal.draw(|f| draw(&mut app, f)).map_err(term_err)?;
                 }
                 last_draw = Some(Instant::now());
@@ -296,6 +304,7 @@ async fn run_loop<B: Backend>(
         };
         let Some(msg) = msg else { continue };
         dirty = true;
+        repaint |= matches!(msg, Msg::Resize(..));
         for cmd in app.update(msg, Instant::now().into_std()) {
             if let Cmd::FetchDetail(id) = cmd
                 && !fetching.insert(id)

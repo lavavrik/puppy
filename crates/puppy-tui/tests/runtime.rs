@@ -3,7 +3,7 @@
 //! `real_daemon_smoke`, against an in-process daemon over a real socket.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -198,6 +198,9 @@ impl DaemonApi for FakeApi {
 struct Recorder {
     inner: TestBackend,
     frames: Arc<Mutex<Vec<String>>>,
+    /// Set: the screen is blanked before the next draw, behind ratatui's back (as a
+    /// terminal may do when its window is resized).
+    wipe: Arc<AtomicBool>,
 }
 
 impl Recorder {
@@ -206,6 +209,7 @@ impl Recorder {
         let backend = Recorder {
             inner: TestBackend::new(w, h),
             frames: frames.clone(),
+            wipe: Arc::default(),
         };
         (Terminal::new(backend).unwrap(), frames)
     }
@@ -237,6 +241,9 @@ impl Backend for Recorder {
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
+        if self.wipe.swap(false, Ordering::SeqCst) {
+            self.inner.clear()?;
+        }
         self.inner.draw(content)
     }
     fn hide_cursor(&mut self) -> Result<(), Self::Error> {
@@ -1176,4 +1183,32 @@ async fn divider_position_is_saved_for_the_next_run() {
         .expect("list drawn")
         .0;
     assert_eq!(shown.width, 84);
+}
+
+/// A resize repaints the whole screen, even back to the size ratatui last drew at: the
+/// terminal may have blanked or shuffled cells meanwhile, and ratatui only sends the
+/// cells it changed.
+#[tokio::test(start_paused = true)]
+async fn a_resize_repaints_everything() {
+    let api = Arc::new(FakeApi::new(vec![ok(vec![snap(
+        1,
+        "a.bin",
+        WireState::Paused,
+    )])]));
+    let (tx, input) = input();
+    let (mut term, frames) = Recorder::terminal(120, 40);
+    let wipe = term.backend().wipe.clone();
+    tokio::spawn(async move {
+        sleep(Duration::from_millis(1000)).await;
+        wipe.store(true, Ordering::SeqCst);
+        tx.send(Msg::Resize(120, 40)).unwrap();
+        sleep(Duration::from_millis(1000)).await;
+        drop(tx);
+    });
+    let api: Arc<dyn DaemonApi> = api;
+    run_with(api, theme(), &mut term, input, Some(Duration::from_secs(2)))
+        .await
+        .unwrap();
+    let f = last(&frames);
+    assert!(f.contains("a.bin") && f.contains("Downloads"), "{f}");
 }
