@@ -87,14 +87,17 @@ Things to know about v1:
   the files the torrent lists, then its folders once empty; anything else in
   them stays. A torrent whose `.torrent` file is gone (shown as "torrent file
   missing") leaves its files on disk, even when asked to delete them.
-- **Choosing only some files**: librqbit still creates every file of the
-  torrent, so unselected files show up as empty placeholders. A placeholder
-  also gets the bytes of a piece it shares with a selected file. Deleting
-  removes the selected files and the placeholders puppy's download created, as
-  long as they are unchanged; a file that was already there, or that you
-  replaced or edited, stays. After a restart, a file that was already at an
-  unselected path (one puppy did not create) may still get those shared-piece
-  bytes written into it when the torrent goes on.
+- **Choosing only some files**: only the chosen files are written to the
+  download folder. A piece shared by a chosen file and an unchosen one is
+  still needed to check (and seed) the chosen file: puppy keeps the unchosen
+  file's part of it in its data folder (`torrents/<id>.parts`, a sparse file
+  per unchosen file), deleted with the download. A file that was already at
+  an unchosen path is never touched. Downloads made with puppy 0.2.7 or older
+  left placeholders for unchosen files in the download folder (full size but
+  unplayable when they ended in a shared piece): on Linux and macOS the first
+  restart moves the shared pieces out and deletes the placeholders puppy
+  created, as long as they are unchanged; a file you replaced or edited stays.
+  On Windows they stay until the download is deleted.
 - **DHT is on by default, UPnP is off.** Trackers and local peer discovery are
   used too (`lsd = false` turns the latter off). If the torrent engine cannot
   start, torrents fail with "torrent engine unavailable (see daemon log)" and

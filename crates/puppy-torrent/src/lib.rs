@@ -4,6 +4,7 @@
 mod engine;
 mod fastresume;
 mod map;
+mod parts;
 mod poll;
 pub mod remote;
 mod seeding;

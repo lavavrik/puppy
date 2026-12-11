@@ -208,8 +208,7 @@ fn size_of(paths: &[&str]) -> u64 {
         .sum()
 }
 
-/// The selected files are complete; every other file is absent or empty (librqbit
-/// creates a placeholder for each file of the torrent, selected or not).
+/// The selected files are complete; every other file is absent or empty.
 fn assert_only(folder: &Path, selected: &[&str]) {
     for (rel, len) in TREE {
         let path = folder.join(rel);
@@ -506,8 +505,8 @@ async fn delete_only_selected_files() {
     let mut env = Env::new(vec![seeder.addr]).await;
     let mkv = ["s1/e01.mkv", "s2/e01.mkv", "extra/deep/x.mkv"];
 
-    // While held by the engine: the selected files and librqbit's placeholders go, and
-    // the torrent's (now empty) folder; the output dir stays.
+    // While held by the engine: the selected files go, and the torrent's (now empty)
+    // folder; the output dir stays.
     std::fs::create_dir_all(env.out()).unwrap();
     std::fs::write(env.out().join("mine.txt"), b"user").unwrap();
     env.add(1, env.torrent_req(&seeder, select(&[], &["*.mkv"])))
@@ -529,7 +528,7 @@ async fn delete_only_selected_files() {
     env.wait_state(2, DownloadState::Completed).await;
     let indices = env.indices_of(2, &mkv).await;
     env.restart().await;
-    // The user replaced a placeholder with a file of their own; puppy's record says so
+    // The user put a file of their own at an unselected path; puppy's record says so
     // (nothing created by this download besides the selection).
     std::fs::write(env.folder().join("s1/info.txt"), b"user notes").unwrap();
     std::fs::write(
@@ -553,8 +552,8 @@ async fn delete_only_selected_files() {
         "emptied folder removed"
     );
     assert!(
-        env.folder().join("s2/info.txt").exists(),
-        "unlisted placeholder kept"
+        !env.folder().join("s2/info.txt").exists(),
+        "no placeholder made"
     );
 }
 
@@ -658,28 +657,21 @@ async fn shared_pieces_selected_only_and_delete() {
     let seeder = Seeder::start(SHARED).await;
     let env = Env::new(vec![seeder.addr]).await;
     let st = download_two(&env, &seeder, 1).await;
-    // Whether librqbit wrote the shared piece's bytes into the placeholder varies from
-    // run to run (seen both ways on CI); deleting must remove it either way.
-    assert!(
-        env.folder().join("b/three.bin").exists(),
-        "placeholder created"
-    );
+    assert_only_two(&env);
     env.engine.remove(1, true).await.unwrap();
-    assert!(!st.path.exists(), "placeholders and folders deleted");
+    assert!(!st.path.exists(), "files and folders deleted");
     assert!(env.out().is_dir());
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn replaced_placeholder_is_kept() {
+async fn a_users_file_at_an_unselected_path_is_kept() {
     let seeder = Seeder::start(SHARED).await;
     let env = Env::new(vec![seeder.addr]).await;
     download_two(&env, &seeder, 1).await;
-    // The user replaces a placeholder with a file of their own, of the same length.
+    // The user puts a file of their own at an unselected path.
     let three = env.folder().join("b/three.bin");
-    let len = std::fs::metadata(&three).unwrap().len() as usize;
-    std::fs::remove_file(&three).unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let len = 2 * P + 7;
+    std::fs::create_dir_all(three.parent().unwrap()).unwrap();
     std::fs::write(&three, vec![b'u'; len]).unwrap();
     env.engine.remove(1, true).await.unwrap();
     assert_eq!(std::fs::read(&three).unwrap(), vec![b'u'; len]);
@@ -984,4 +976,111 @@ async fn ordered_selection_survives_a_restart_and_deletes_like_any() {
     // Every file chosen, ordered: deleting removes the torrent's folder as usual.
     env.engine.remove(1, true).await.unwrap();
     assert!(!env.folder().exists(), "{:?}", walk(&env.out()));
+}
+
+/// The download folder holds `a/two.bin` and nothing else (no `b` folder either).
+fn assert_only_two(env: &Env) {
+    let files: Vec<PathBuf> = walk(&env.folder())
+        .into_iter()
+        .map(|p| p.strip_prefix(env.folder()).unwrap().to_owned())
+        .collect();
+    assert_eq!(files, [Path::new("a/two.bin")]);
+    assert!(!env.folder().join("b").exists(), "b/ created");
+}
+
+/// The unselected files never reach the download folder, even where a piece they share
+/// with a selected file is written (librqbit used to write it into a placeholder at the
+/// file's path, at its offset: a tail write made the placeholder full length). They
+/// are kept in puppy's data folder instead, survive a restart (the shared pieces stay
+/// verified) and go with the download.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unselected_files_stay_out_of_the_download_folder() {
+    let seeder = Seeder::start(SHARED).await;
+    let mut env = Env::new(vec![seeder.addr]).await;
+    let st = download_two(&env, &seeder, 1).await;
+    assert_only_two(&env);
+    let parts = env.path("data/torrents/1.parts");
+    assert!(
+        parts.is_dir(),
+        "the shared pieces are kept in the data folder"
+    );
+
+    // Restarted with no peer: the shared pieces are still there.
+    let req = env.torrent_req(&seeder, select(&[], &["two.bin"]));
+    env.peers.clear();
+    env.restart().await;
+    env.restore(1, req, &st.path).await;
+    env.engine.resume(1).await.unwrap();
+    let two = (P + 300) as u64;
+    env.wait(1, "verified", |s| s.done_bytes == two).await;
+    env.wait_state(1, DownloadState::Completed).await;
+    assert_only_two(&env);
+
+    env.engine.remove(1, true).await.unwrap();
+    env.engine.forget(1).await;
+    assert!(!st.path.exists(), "{:?}", walk(&env.out()));
+    assert!(!parts.exists(), "the kept pieces go with the download");
+}
+
+/// A download made before: librqbit's placeholders in the download folder, recorded as
+/// its own. A restore moves what they hold of the shared pieces into the data folder and
+/// removes them (and the folder left empty); the shared pieces stay verified.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn old_placeholders_are_moved_out_on_restore() {
+    use std::os::unix::fs::MetadataExt;
+
+    let seeder = Seeder::start(SHARED).await;
+    let mut env = Env::new(vec![seeder.addr]).await;
+    let st = download_two(&env, &seeder, 1).await;
+    let files = env.engine.list_files(1).await.unwrap();
+    let [i1, i2, i3] = ["one.bin", "two.bin", "three.bin"].map(|rel| {
+        let listed = &files;
+        listed.iter().find(|f| f.path.ends_with(rel)).unwrap().index
+    });
+    let req = env.torrent_req(&seeder, select(&[], &["two.bin"]));
+    env.peers.clear();
+    env.engine.shutdown().await;
+
+    // What librqbit left before: `one.bin` written at its tail (full length, zeros up to
+    // the shared piece), `three.bin` at its head.
+    std::fs::remove_dir_all(env.path("data/torrents/1.parts")).unwrap();
+    let one = support::content("a/one.bin", P + 100);
+    let mut stub_one = vec![0u8; P + 100];
+    stub_one[P..].copy_from_slice(&one[P..]);
+    let three = support::content("b/three.bin", 2 * P + 7);
+    std::fs::create_dir_all(env.folder().join("b")).unwrap();
+    std::fs::write(env.folder().join("a/one.bin"), &stub_one).unwrap();
+    std::fs::write(env.folder().join("b/three.bin"), &three[..P - 400]).unwrap();
+    let stamp = |rel: &str, index: usize| {
+        let md = std::fs::metadata(env.folder().join(rel)).unwrap();
+        let mtime = md.modified().unwrap();
+        let ns = mtime
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        format!(
+            r#"{{"index":{index},"dev":{},"ino":{},"created_ns":null,"len":{},"modified_ns":{ns}}}"#,
+            md.dev(),
+            md.ino(),
+            md.len()
+        )
+    };
+    let sidecar = format!(
+        r#"{{"kind":"selected","indices":[{i2}],"record":{{"created":[{i1},{i3}],"stamps":[{},{}],"last_write_ns":null}}}}"#,
+        stamp("a/one.bin", i1),
+        stamp("b/three.bin", i3),
+    );
+    std::fs::write(env.selection_file(1), sidecar).unwrap();
+
+    env.engine = engine(env.root.path(), Vec::new()).await;
+    env.restore(1, req, &st.path).await;
+    assert_only_two(&env);
+    env.engine.resume(1).await.unwrap();
+    let two = (P + 300) as u64;
+    env.wait(1, "verified", |s| s.done_bytes == two).await;
+    env.wait_state(1, DownloadState::Completed).await;
+
+    env.engine.remove(1, true).await.unwrap();
+    assert!(!st.path.exists(), "{:?}", walk(&env.out()));
 }

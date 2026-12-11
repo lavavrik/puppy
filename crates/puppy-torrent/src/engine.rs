@@ -30,10 +30,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::fastresume;
 use crate::map;
+use crate::parts::{self, Parts};
 use crate::poll;
 use crate::seeding::{self, SeedPhase, SeedRecord, SeedTracker, SeedView, Targets};
 use crate::selection::{self, Chosen, Decision, Sidecar};
 use crate::source::{self, Layout, TorrentInfo};
+use crate::storage;
 
 pub(crate) type ManagedTorrentHandle = Arc<ManagedTorrent>;
 
@@ -103,15 +105,14 @@ pub struct TorrentEngineOptions {
 ///   and nothing in the download dir; `select_files` then adds it with `only_files`. The
 ///   choice is kept in `<data_dir>/torrents/<id>.selection` (restore, delete). Sizes
 ///   and progress count the selected files only.
-/// - librqbit 9.1 still opens (creates) every file of a torrent, selected or not:
-///   unselected files appear as empty placeholders, holding only the part of a piece
-///   they share with a selected file. Deleting removes the selected files and the
-///   placeholders this download created while they are still as librqbit left them
-///   (identity stamped right after the add, see [`selection::Record`]), never an
-///   unselected file that was there before. A restored torrent may be written over
-///   (its files are puppy's), so librqbit may write shared-piece bytes into a file that
-///   was already at an unselected path; a fresh add, or a choice made after a restart,
-///   never writes over an existing file.
+/// - librqbit 9.1 still opens (creates) every file of a torrent, selected or not, and
+///   writes into an unselected file the part of a piece it shares with a selected one:
+///   it is given the unselected files in `<data_dir>/torrents/<id>.parts` instead (see
+///   [`parts`]), so the download dir only gets the selected files and an unselected
+///   file already there is never touched. Deleting removes the selected files, and the
+///   parts folder goes with the download. Downloads made before had placeholders in the
+///   download dir: a restore moves those still as librqbit left them (identity stamped
+///   right after the add, see [`selection::Record`]) into the parts folder.
 pub struct TorrentEngine {
     shared: Arc<Shared>,
 }
@@ -611,6 +612,7 @@ impl Shared {
                 .as_ref()
                 .map(|m| self.bitv_file(&m.info_hash)),
             record: self.resume_record(id),
+            parts: self.parts_dir(id),
         };
         let trackers = trackers_and_hash.map(|m| m.trackers).unwrap_or_default();
         let task = tokio::spawn(async move {
@@ -753,10 +755,17 @@ impl Shared {
         id: DownloadId,
         h: &ManagedTorrentHandle,
     ) -> Result<(), EngineError> {
-        let (layout, limit, magnet, only_files) = {
+        let (layout, limit, magnet, only_files, parts) = {
             let map = self.lock();
             let e = map.get(&id).ok_or(EngineError::NotFound(id))?;
-            (e.layout.clone(), e.limit, e.magnet.clone(), only_files(e))
+            let parts = self.parts_of(id, e);
+            (
+                e.layout.clone(),
+                e.limit,
+                e.magnet.clone(),
+                only_files(e),
+                parts,
+            )
         };
         let bytes = source::read_torrent_file(&self.stored_torrent(id)).await?;
         let trackers = match &magnet {
@@ -765,6 +774,7 @@ impl Shared {
         };
         let mut opts = self.add_options(&layout, false, limit, true, trackers)?;
         opts.only_files = only_files;
+        opts.storage_factory = parts.map(storage::with_parts);
         let session = self.live()?;
         tracing::info!(id, "restarting a failed torrent over its own files");
         let hash = self.lock().get(&id).map(|e| e.info_hash.clone());
@@ -1093,6 +1103,21 @@ impl Shared {
             .join(format!("{id}.selection"))
     }
 
+    /// `<data_dir>/torrents/<id>.parts`: download `id`'s unselected files ([`parts`]).
+    fn parts_dir(&self, id: DownloadId) -> PathBuf {
+        parts::dir(&self.opts.data_dir, id)
+    }
+
+    /// Where download `id`'s unselected files are, with `chosen` (`None`: every file).
+    fn parts(&self, id: DownloadId, info: &TorrentInfo, chosen: Option<&Chosen>) -> Option<Parts> {
+        Parts::new(self.parts_dir(id), info, chosen?)
+    }
+
+    /// [`Self::parts`] of an entry.
+    fn parts_of(&self, id: DownloadId, e: &Entry) -> Option<Parts> {
+        self.parts(id, e.info.as_deref()?, e.selected.as_deref())
+    }
+
     /// `<data_dir>/torrents/<id>.seed`: download `id`'s seeding counters ([`SeedRecord`]).
     fn seed_file(&self, id: DownloadId) -> PathBuf {
         self.opts
@@ -1131,6 +1156,7 @@ impl Shared {
                     h.clone(),
                     info.clone(),
                     e.layout.output_folder.clone(),
+                    self.parts_of(id, e),
                     e.wrote_ns,
                 )),
                 _ => None,
@@ -1138,7 +1164,7 @@ impl Shared {
             .collect();
         let now = selection::now_ns();
         let mut writes = tokio::task::JoinSet::new();
-        for (id, h, info, output, wrote_ns) in todo {
+        for (id, h, info, output, parts, wrote_ns) in todo {
             let Some((_, bits)) = self.exact_map(&h) else {
                 continue;
             };
@@ -1159,6 +1185,7 @@ impl Shared {
                 torrent,
                 info,
                 output_folder: output,
+                parts,
                 wrote_ns,
             };
             writes.spawn(async move {
@@ -1248,8 +1275,12 @@ impl Shared {
     }
 
     /// Deletes the stored `.torrent` copy of download `id`, its placement marker, its
-    /// selection sidecar, its seeding record and its resume record, if any.
+    /// selection sidecar, its seeding record and its resume record, if any, and its
+    /// parts folder.
     fn forget(&self, id: DownloadId) {
+        if let Err(err) = parts::remove(&self.parts_dir(id)) {
+            tracing::warn!(id, "removing the unselected files' pieces: {err}");
+        }
         for path in [
             self.stored_torrent(id),
             self.placement_marker(id),
@@ -1325,6 +1356,8 @@ struct SideFiles {
     /// resume record: never used for a magnet's add (see [`fastresume::admit`]).
     bitv: Option<PathBuf>,
     record: PathBuf,
+    /// Its parts folder ([`parts`]).
+    parts: PathBuf,
 }
 
 /// What a magnet's metadata task ends with.
@@ -1391,7 +1424,16 @@ async fn resolve_and_add(
     let info = Arc::new(source::parse_torrent(&bytes).map_err(invalid)?);
     // A choice recorded for this download wins (a magnet restored from its link, or
     // resumed after a failed add): it knows the placeholders created before.
-    let decision = match Sidecar::read(&files.selection) {
+    let recorded = Sidecar::read(&files.selection);
+    if recorded.is_none()
+        && let Err(e) = parts::remove(&files.parts)
+    {
+        return Err(ResolveFailure::permanent(format!(
+            "removing {}: {e}",
+            files.parts.display()
+        )));
+    }
+    let decision = match recorded {
         Some(recorded) => selection::decide_restored(Some(recorded), &info),
         None => selection::decide(&info, choice, true).map_err(ResolveFailure::permanent)?,
     };
@@ -1425,6 +1467,8 @@ async fn resolve_and_add(
             let record = selection::created_stubs(&output, &info, &indices, &record);
             let c = Chosen::new(&info, indices, record).ordered(&info, order);
             opts.only_files = Some(c.lib_only(&info));
+            opts.storage_factory =
+                Parts::new(files.parts.clone(), &info, &c).map(storage::with_parts);
             if let Err(e) = c.sidecar().write(&files.selection) {
                 tracing::warn!("recording the file selection: {e}");
             }
@@ -1834,14 +1878,46 @@ impl TorrentEngine {
             stored: copy == StoredCopy::Write,
             armed: true,
         };
+        // A fresh add starts with no kept pieces; a restored one moves the placeholders
+        // of a download made before into its parts folder.
+        let parts_dir = self.shared.parts_dir(id);
+        let chosen = match chosen {
+            _ if !overwrite => {
+                parts::remove(&parts_dir)?;
+                chosen
+            }
+            Some(c) if !c.record.created.is_empty() => {
+                let (output, info2, torrent) =
+                    (layout.output_folder.clone(), info.clone(), bytes.clone());
+                let dir = parts_dir.clone();
+                let adopted = tokio::task::spawn_blocking(move || {
+                    match (parts::piece_length(&torrent), Parts::new(dir, &info2, &c)) {
+                        (Some(len), Some(p)) => {
+                            Arc::new(parts::adopt(&p, &output, &info2, len, &c))
+                        }
+                        _ => c,
+                    }
+                })
+                .await
+                .map_err(std::io::Error::other)?;
+                if let Some(e) = self.shared.lock().get_mut(&id) {
+                    e.selected = Some(adopted.clone());
+                }
+                Some(adopted)
+            }
+            other => other,
+        };
+        let parts = chosen
+            .as_deref()
+            .and_then(|c| Parts::new(parts_dir, &info, c));
         let mut add_opts = self
             .shared
             .add_options(&layout, paused, opts.limit, overwrite, trackers)?;
         add_opts.only_files = chosen.as_ref().map(|c| c.lib_only(&info));
+        add_opts.storage_factory = parts.clone().map(storage::with_parts);
         if copy != StoredCopy::Keep {
             tokio::fs::write(&stored, &bytes).await?;
         }
-        // Before the add: the unselected files librqbit creates are recorded as ours.
         if let Some(c) = &chosen {
             let path = self.shared.selection_file(id);
             let sidecar = c.sidecar();
@@ -1868,6 +1944,7 @@ impl TorrentEngine {
                 info: &check_info,
                 torrent: &torrent,
                 output_folder: &output,
+                parts: parts.as_ref(),
             });
             fastresume::admit(&bitv, &record, restored)
         })
@@ -2504,7 +2581,7 @@ impl SessionPlan {
             }),
             cancellation_token: Some(cancel.clone()),
             // Unsafe file names (`a: b`) are written under safe ones (see `storage`).
-            default_storage_factory: Some(crate::storage::factory()),
+            default_storage_factory: Some(storage::factory()),
             ..Default::default()
         };
         match Session::new_with_opts(self.default_dir.clone(), session_opts).await {
@@ -3004,19 +3081,18 @@ impl Engine for TorrentEngine {
         let order = (sel.ordered && indices.len() > 1)
             .then(|| selection::Order::new(selection::order_of(&sel, &indices)));
         let chosen = (indices.len() < info.files.len() || order.is_some()).then(|| {
-            let record = selection::created_stubs(
-                &layout.output_folder,
-                &info,
-                &indices,
-                &Default::default(),
-            );
-            Arc::new(Chosen::new(&info, indices, record).ordered(&info, order))
+            Arc::new(Chosen::new(&info, indices, Default::default()).ordered(&info, order))
         });
         // Never over existing files: puppy wrote nothing at this path while choosing.
         let mut opts = self
             .shared
             .add_options(&layout, true, limit, false, trackers)?;
         opts.only_files = chosen.as_ref().map(|c| c.lib_only(&info));
+        parts::remove(&self.shared.parts_dir(id))?;
+        opts.storage_factory = self
+            .shared
+            .parts(id, &info, chosen.as_deref())
+            .map(storage::with_parts);
         // What librqbit creates if the add fails half-way (it creates the files one by
         // one and stops at one already there): removed again, if still empty.
         let missing: Vec<PathBuf> = info

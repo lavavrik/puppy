@@ -5,7 +5,8 @@
 //! another name ([`source::disk_path`]): [`SafeNamesFactory`] wraps librqbit's
 //! filesystem storage and hands it the renamed paths, so librqbit writes, checks and
 //! deletes the same files puppy lists ([`source::TorrentInfo::files`] goes through the
-//! same mapping).
+//! same mapping). With a file selection it also hands librqbit, for each unselected
+//! file, a file of puppy's own outside the download folder ([`parts`](crate::parts)).
 
 use std::any::TypeId;
 use std::collections::HashMap;
@@ -17,16 +18,29 @@ use librqbit::storage::filesystem::FilesystemStorageFactory;
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{ManagedTorrentShared, TorrentMetadata};
 
+use crate::parts::Parts;
 use crate::source::{disk_component, disk_path};
 
 /// The session's storage factory (`SessionOptions::default_storage_factory`).
 pub(crate) fn factory() -> BoxStorageFactory {
-    SafeNamesFactory.boxed()
+    SafeNamesFactory::default().boxed()
 }
 
-/// librqbit's filesystem storage with safe names.
-#[derive(Default, Clone, Copy)]
-pub(crate) struct SafeNamesFactory;
+/// The storage factory of a torrent with unselected files: those are kept in `parts`
+/// (`AddTorrentOptions::storage_factory`).
+pub(crate) fn with_parts(parts: Parts) -> BoxStorageFactory {
+    SafeNamesFactory {
+        parts: Some(Arc::new(parts)),
+    }
+    .boxed()
+}
+
+/// librqbit's filesystem storage with safe names, and the unselected files of a file
+/// selection in `parts`.
+#[derive(Default, Clone)]
+pub(crate) struct SafeNamesFactory {
+    parts: Option<Arc<Parts>>,
+}
 
 impl StorageFactory for SafeNamesFactory {
     type Storage = SafeNames;
@@ -39,6 +53,7 @@ impl StorageFactory for SafeNamesFactory {
         Ok(SafeNames {
             inner: Box::new(FilesystemStorageFactory::default().create(shared, metadata)?),
             renamed: Default::default(),
+            parts: self.parts.clone(),
         })
     }
 
@@ -49,7 +64,7 @@ impl StorageFactory for SafeNamesFactory {
     }
 
     fn clone_box(&self) -> BoxStorageFactory {
-        self.boxed()
+        self.clone().boxed()
     }
 }
 
@@ -60,6 +75,8 @@ pub(crate) struct SafeNames {
     /// `remove_file` / `remove_directory_if_empty`) -> where it is on disk. Filled by
     /// `init`.
     renamed: Arc<HashMap<PathBuf, PathBuf>>,
+    /// Where the unselected files go (absolute paths, outside the output folder).
+    parts: Option<Arc<Parts>>,
 }
 
 impl SafeNames {
@@ -76,7 +93,9 @@ impl SafeNames {
 impl TorrentStorage for SafeNames {
     /// Hands librqbit's storage the files' safe paths, built from the torrent's own
     /// path components (`file_infos` holds them joined, which on Windows reads `C:evil`
-    /// as a drive). Both lists come from the same metainfo, in the same order.
+    /// as a drive). Both lists come from the same metainfo, in the same order. An
+    /// unselected file is given its absolute path in the parts folder (librqbit joins
+    /// it to the output folder, which keeps an absolute path as it is).
     fn init(
         &mut self,
         shared: &ManagedTorrentShared,
@@ -84,16 +103,32 @@ impl TorrentStorage for SafeNames {
     ) -> anyhow::Result<()> {
         let mut file_infos = metadata.file_infos.clone();
         let mut renamed = HashMap::new();
-        for (fi, details) in file_infos.iter_mut().zip(metadata.info.iter_file_details()) {
+        let parted = |i: usize| self.parts.as_deref().and_then(|p| p.path(i));
+        for (i, (fi, details)) in file_infos
+            .iter_mut()
+            .zip(metadata.info.iter_file_details())
+            .enumerate()
+        {
             // librqbit's path and the safe one, a component at a time: each prefix is a
             // folder librqbit may ask to remove (the last one is the file).
             let (mut theirs, mut ours) = (PathBuf::new(), PathBuf::new());
             for c in details.filename.iter_components() {
                 theirs.push(&*c);
                 ours.push(&*disk_component(&c));
-                renamed.insert(theirs.clone(), ours.clone());
+                renamed
+                    .entry(theirs.clone())
+                    .or_insert_with(|| ours.clone());
+            }
+            if let Some(kept) = parted(i).filter(|_| !fi.attrs.padding) {
+                renamed.insert(theirs, kept.clone());
+                ours = kept;
             }
             fi.relative_filename = ours;
+        }
+        if let Some(p) = &self.parts
+            && let Err(e) = std::fs::create_dir_all(p.dir())
+        {
+            anyhow::bail!("creating {}: {e}", p.dir().display());
         }
         self.renamed = Arc::new(renamed);
         let safe = TorrentMetadata {
@@ -139,6 +174,7 @@ impl TorrentStorage for SafeNames {
         Ok(Box::new(SafeNames {
             inner: self.inner.take()?,
             renamed: self.renamed.clone(),
+            parts: self.parts.clone(),
         }))
     }
 }

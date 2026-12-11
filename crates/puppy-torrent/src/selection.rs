@@ -461,30 +461,31 @@ pub(crate) fn decide_restored(sidecar: Option<Sidecar>, info: &TorrentInfo) -> D
     }
 }
 
-/// `prev` plus every unselected file that is not under `output_folder` yet (librqbit is
-/// about to create it; a stamp it had is dropped: the new file gets a new one). A file
-/// already there that is not in `prev.created` was not made by this download and stays
-/// off the list.
+/// The placeholders of `prev` still to deal with: those of unselected files that are
+/// in `output_folder` (a stamp is kept only while its file is there). librqbit no longer
+/// creates placeholders there (see [`crate::parts`]): only a download made before has
+/// any, and a restore moves them out ([`crate::parts::adopt`]).
 pub(crate) fn created_stubs(
     output_folder: &Path,
     info: &TorrentInfo,
     indices: &[usize],
     prev: &Record,
 ) -> Record {
-    let missing = |i: usize| {
-        matches!(
-            std::fs::symlink_metadata(output_folder.join(&info.files[i])),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound
-        )
+    let present = |i: usize| {
+        info.files
+            .get(i)
+            .is_some_and(|rel| std::fs::symlink_metadata(output_folder.join(rel)).is_ok())
     };
-    let created: Vec<usize> = (0..info.files.len())
+    let created: Vec<usize> = prev
+        .created
+        .iter()
+        .copied()
         .filter(|i| !indices.contains(i))
-        .filter(|&i| prev.created.contains(&i) || missing(i))
         .collect();
     let stamps = prev
         .stamps
         .iter()
-        .filter(|s| created.contains(&s.index) && !missing(s.index))
+        .filter(|s| created.contains(&s.index) && present(s.index))
         .cloned()
         .collect();
     Record {
@@ -593,13 +594,14 @@ mod tests {
     }
 
     #[test]
-    fn created_stubs_skip_files_already_there() {
+    fn created_stubs_only_keeps_recorded_ones() {
         let d = tempfile::tempdir().unwrap();
         let t = info(&["a.mkv", "b/c.mkv", "d.txt"]);
         std::fs::write(d.path().join("d.txt"), b"user").unwrap();
         assert_eq!(
             created_stubs(d.path(), &t, &[0], &Record::default()).created,
-            vec![1]
+            Vec::<usize>::new(),
+            "librqbit creates none any more"
         );
         // Recorded before (created by this download): still listed, with its stamp; a
         // recorded file gone meanwhile loses its stamp (it is created anew).

@@ -35,6 +35,7 @@ use librqbit_sha1_wrapper::{ISha1, Sha1};
 use puppy_core::fsutil;
 use serde::{Deserialize, Serialize};
 
+use crate::parts::{Disk, Parts};
 use crate::source::TorrentInfo;
 
 /// The folder of librqbit's persistence store (only its bitmaps are kept).
@@ -64,13 +65,23 @@ pub(crate) struct Record {
 }
 
 impl Record {
-    /// The torrent's files in `output_folder` now; `None` if one of them cannot be
-    /// vouched for (not a regular file, no modification time, unreadable).
-    pub(crate) fn take(info: &TorrentInfo, output_folder: &Path) -> Option<Record> {
+    /// The torrent's files in `output_folder` (the unselected ones in `parts`) now;
+    /// `None` if one of them cannot be vouched for (not a regular file, no modification
+    /// time, unreadable).
+    pub(crate) fn take(
+        info: &TorrentInfo,
+        output_folder: &Path,
+        parts: Option<&Parts>,
+    ) -> Option<Record> {
+        let disk = Disk {
+            output: output_folder,
+            parts,
+        };
         let files = info
             .files
             .iter()
-            .map(|rel| stamp(&output_folder.join(rel)))
+            .zip(&info.lib_index)
+            .map(|(rel, &lib)| stamp(&disk.path(lib, rel)))
             .collect::<Option<Vec<_>>>()?;
         Some(Record {
             info_hash: info.info_hash.clone(),
@@ -126,6 +137,8 @@ pub(crate) struct Restored<'a> {
     /// The `.torrent` (its piece hashes).
     pub torrent: &'a [u8],
     pub output_folder: &'a Path,
+    /// Where its unselected files are.
+    pub parts: Option<&'a Parts>,
 }
 
 /// Just before a torrent is added to librqbit: keeps its stored bitmap `bitv` only for
@@ -142,15 +155,16 @@ pub(crate) fn admit(
     restored: Option<Restored<'_>>,
 ) -> io::Result<bool> {
     let vouched = restored.as_ref().is_some_and(|r| {
-        Record::read(record)
-            .is_some_and(|rec| Record::take(r.info, r.output_folder).as_ref() == Some(&rec))
+        Record::read(record).is_some_and(|rec| {
+            Record::take(r.info, r.output_folder, r.parts).as_ref() == Some(&rec)
+        })
     });
     if let Err(e) = remove(record) {
         tracing::warn!(path = %record.display(), "removing a used resume record: {e}");
     }
     if let (true, Some(r)) = (vouched, &restored) {
         match std::fs::read(bitv) {
-            Ok(bits) if spot_check(r.torrent, r.output_folder, &bits) => return Ok(true),
+            Ok(bits) if spot_check(r.torrent, r.output_folder, r.parts, &bits) => return Ok(true),
             Ok(_) => tracing::warn!(
                 torrent = %r.info.name,
                 "a piece recorded at shutdown is bad: checking all the data"
@@ -170,15 +184,30 @@ pub(crate) const SPOT_CHECKS: usize = 64;
 /// torrent's files in `output_folder`: the first claimed piece of each file (up to half
 /// of them), then random others. False if one does not match or cannot be read, or the
 /// bitmap does not fit the torrent.
-pub(crate) fn spot_check(torrent: &[u8], output_folder: &Path, bits: &[u8]) -> bool {
-    check(torrent, output_folder, bits, true)
+pub(crate) fn spot_check(
+    torrent: &[u8],
+    output_folder: &Path,
+    parts: Option<&Parts>,
+    bits: &[u8],
+) -> bool {
+    check(torrent, output_folder, parts, bits, true)
 }
 
 /// Whether every piece `bits` claims lies inside its files as they are on disk (each
 /// file it overlaps is at least that long), and (`hash`) the [`spot_check`] passes. A
 /// file cut short while the daemon ran would otherwise be padded with zeros by librqbit
 /// and those zeros served as the claimed pieces.
-fn check(torrent: &[u8], output_folder: &Path, bits: &[u8], hash: bool) -> bool {
+fn check(
+    torrent: &[u8],
+    output_folder: &Path,
+    parts: Option<&Parts>,
+    bits: &[u8],
+    hash: bool,
+) -> bool {
+    let disk = Disk {
+        output: output_folder,
+        parts,
+    };
     let Ok(meta) = torrent_from_bytes(torrent) else {
         return false;
     };
@@ -194,8 +223,8 @@ fn check(torrent: &[u8], output_folder: &Path, bits: &[u8], hash: bool) -> bool 
     // `(path, offset, length)` in torrent order; padding files (zeros): no path.
     let mut files = Vec::new();
     let mut offset = 0u64;
-    for f in info.iter_file_details() {
-        let path = (!f.attrs().padding).then(|| output_folder.join(f.filename.to_pathbuf()));
+    for (i, f) in info.iter_file_details().enumerate() {
+        let path = (!f.attrs().padding).then(|| disk.path(i, &f.filename.to_pathbuf()));
         files.push((path, offset, f.len));
         offset += f.len;
     }
@@ -319,6 +348,8 @@ pub(crate) struct Save {
     pub torrent: bytes::Bytes,
     pub info: std::sync::Arc<TorrentInfo>,
     pub output_folder: PathBuf,
+    /// Where its unselected files are.
+    pub parts: Option<Parts>,
     /// A time by which every write librqbit made to the files was done (`None`: not
     /// known).
     pub wrote_ns: Option<u64>,
@@ -337,11 +368,19 @@ impl Save {
             torrent,
             info,
             output_folder,
+            parts,
             wrote_ns,
         } = self;
         let claimed = bits.clone();
         let rec = tokio::task::spawn_blocking(move || {
-            vouch(&torrent, &info, &output_folder, &claimed, wrote_ns)
+            vouch(
+                &torrent,
+                &info,
+                &output_folder,
+                parts.as_ref(),
+                &claimed,
+                wrote_ns,
+            )
         })
         .await
         .map_err(io::Error::other)?;
@@ -365,15 +404,20 @@ fn vouch(
     torrent: &[u8],
     info: &TorrentInfo,
     output_folder: &Path,
+    parts: Option<&Parts>,
     bits: &[u8],
     wrote_ns: Option<u64>,
 ) -> Option<Record> {
-    if !check(torrent, output_folder, bits, false) {
+    if !check(torrent, output_folder, parts, bits, false) {
         tracing::warn!(torrent = %info.name, "a file is shorter than the pieces it had");
         return None;
     }
-    for rel in &info.files {
-        let path = output_folder.join(rel);
+    let disk = Disk {
+        output: output_folder,
+        parts,
+    };
+    for (rel, &lib) in info.files.iter().zip(&info.lib_index) {
+        let path = disk.path(lib, rel);
         // Windows needs write access to flush a file; opening it changes nothing.
         let mut opts = std::fs::OpenOptions::new();
         if cfg!(windows) {
@@ -390,7 +434,7 @@ fn vouch(
             }
         }
     }
-    let rec = Record::take(info, output_folder)?;
+    let rec = Record::take(info, output_folder, parts)?;
     let wrote = wrote_ns?;
     if rec.files.iter().flatten().any(|s| s.mtime_ns > wrote) {
         tracing::warn!(
@@ -512,7 +556,7 @@ mod tests {
         /// A bitmap claiming every piece, and a record of the files as they are.
         fn record(&self) {
             std::fs::write(&self.bitv, [0xE0]).unwrap();
-            let rec = Record::take(&self.info, &self.out).unwrap();
+            let rec = Record::take(&self.info, &self.out, None).unwrap();
             std::fs::write(&self.rec, rec.to_bytes()).unwrap();
         }
 
@@ -521,6 +565,7 @@ mod tests {
                 info: &self.info,
                 torrent: &self.bytes,
                 output_folder: &self.out,
+                parts: None,
             })
         }
 
@@ -610,7 +655,7 @@ mod tests {
     #[test]
     fn spot_check_hashes_the_claimed_pieces() {
         let f = Fixture::new();
-        let check = |bits: &[u8]| spot_check(&f.bytes, &f.out, bits);
+        let check = |bits: &[u8]| spot_check(&f.bytes, &f.out, None, bits);
         assert!(check(&[0xE0]));
         assert!(check(&[0x00]), "nothing claimed, nothing to check");
         assert!(!check(&[0xE0, 0]), "a bitmap of another size");
@@ -626,7 +671,7 @@ mod tests {
     #[test]
     fn claimed_pieces_must_lie_inside_the_files() {
         let f = Fixture::new();
-        let fits = |bits: &[u8]| check(&f.bytes, &f.out, bits, false);
+        let fits = |bits: &[u8]| check(&f.bytes, &f.out, None, bits, false);
         assert!(fits(&[0xE0]));
         // sub/b loses its last bytes: piece 2 (its tail) no longer fits, pieces 0 and 1
         // (a, and a's tail with b's head) still do.
@@ -645,14 +690,14 @@ mod tests {
             "the shortened file is not claimed past its end"
         );
         // The hashes alone could miss it: the size check sees every claimed piece.
-        assert!(!spot_check(&f.bytes, &f.out, &[0x20]));
+        assert!(!spot_check(&f.bytes, &f.out, None, &[0x20]));
     }
 
     #[test]
     fn vouch_needs_fitting_files_unchanged_since_the_last_write() {
         let f = Fixture::new();
         let later = selection::now_ns() + 1_000_000_000;
-        let vouch = |wrote| vouch(&f.bytes, &f.info, &f.out, &[0xE0], wrote);
+        let vouch = |wrote| vouch(&f.bytes, &f.info, &f.out, None, &[0xE0], wrote);
         assert!(vouch(Some(later)).is_some());
         assert!(vouch(None).is_none(), "librqbit's last write unknown");
         // Written after librqbit's last write: by someone else.
@@ -676,6 +721,7 @@ mod tests {
             torrent: f.bytes.clone().into(),
             info: std::sync::Arc::new(f.info.clone()),
             output_folder: f.out.clone(),
+            parts: None,
             wrote_ns,
         };
         save(Some(selection::now_ns())).run().await.unwrap();
@@ -689,14 +735,14 @@ mod tests {
     #[test]
     fn a_modified_file_is_noticed() {
         let f = Fixture::new();
-        let before = Record::take(&f.info, &f.out).unwrap();
+        let before = Record::take(&f.info, &f.out, None).unwrap();
         let file = std::fs::OpenOptions::new()
             .write(true)
             .open(f.out.join("a"))
             .unwrap();
         file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1))
             .unwrap();
-        assert_ne!(Record::take(&f.info, &f.out).unwrap(), before);
+        assert_ne!(Record::take(&f.info, &f.out, None).unwrap(), before);
     }
 
     #[cfg(unix)]
@@ -706,7 +752,7 @@ mod tests {
         let a = f.out.join("a");
         std::fs::rename(&a, f.dir.path().join("elsewhere")).unwrap();
         std::os::unix::fs::symlink(f.dir.path().join("elsewhere"), &a).unwrap();
-        assert!(Record::take(&f.info, &f.out).is_none());
+        assert!(Record::take(&f.info, &f.out, None).is_none());
     }
 
     #[test]
@@ -724,7 +770,7 @@ mod tests {
         std::fs::write(store.join(format!("{}.torrent", f.info.info_hash)), b"x").unwrap();
         std::fs::write(
             records.join("3.resume"),
-            Record::take(&f.info, &f.out).unwrap().to_bytes(),
+            Record::take(&f.info, &f.out, None).unwrap().to_bytes(),
         )
         .unwrap();
 
