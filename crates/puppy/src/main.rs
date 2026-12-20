@@ -353,7 +353,7 @@ fn targets(ids: Vec<String>) -> cli::control::Targets {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(with_browser_launch(std::env::args_os()));
     if cli.command.is_none() && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
     {
         err(
@@ -541,6 +541,23 @@ fn main() -> ExitCode {
             ExitCode::from(e.exit_code())
         }
     }
+}
+
+/// The browser starts the native host manifest's `path`, this binary, with only its own
+/// arguments (the extension's origin, then `--parent-window=` on Windows): a manifest
+/// cannot add `native-host`, so such a launch gets it put in front.
+fn with_browser_launch(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<_> = args.into_iter().collect();
+    let from_browser = args
+        .get(1)
+        .and_then(|a| a.to_str())
+        .is_some_and(|a| a.starts_with("chrome-extension://"));
+    if from_browser {
+        args.insert(1, "native-host".into());
+    }
+    args
 }
 
 /// Starts the freshly installed binary in place of this daemon, with the same arguments.

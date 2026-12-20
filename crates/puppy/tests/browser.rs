@@ -38,6 +38,24 @@ fn native_host_is_hidden_and_takes_browser_args() {
     assert!(out.is_empty(), "{out:?}");
 }
 
+/// The browser starts the manifest's `path` (puppy itself) with only its own arguments:
+/// the extension's origin, and on Windows `--parent-window=`. No `native-host`.
+#[test]
+fn browser_launch_without_subcommand_is_the_native_host() {
+    let env = Env::new();
+    for args in [
+        &["chrome-extension://abcdefghijklmnopabcdefghijklmnop/"][..],
+        &[
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/",
+            "--parent-window=0",
+        ][..],
+    ] {
+        let (st, out, err) = env.run(args);
+        assert!(st.success(), "{args:?}: {err}");
+        assert!(out.is_empty(), "{args:?}: {out:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_host_binary_autostarts_daemon() {
     let env = Env::new();
