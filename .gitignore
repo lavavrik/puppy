@@ -2,3 +2,4 @@
 .superpowers/
 *.pem
 /dist
+/crates/puppy-gui/target

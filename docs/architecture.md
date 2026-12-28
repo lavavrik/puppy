@@ -41,6 +41,7 @@ flowchart LR
 | `puppy-daemon` | Paths, config, the state store, the manager, the server, notifications, self-update. |
 | `puppy-core` | The `Engine` trait, shared types and the URL engine (HTTP(S), FTP(S), SFTP, mirrors, Metalink, checksums, rate limiting). |
 | `puppy-torrent` | `TorrentEngine`: librqbit behind the `Engine` trait. No librqbit type appears in its public API. |
+| `puppy-gui` | A prototype desktop window, outside the workspace. See its [README](../crates/puppy-gui/README.md). |
 | `puppy-testserver` | HTTP, FTP(S), SFTP and fake GitHub servers for tests, with throttling and injected failures. |
 
 `puppy-core` is at the bottom, and the engines (`puppy-core`, `puppy-torrent`) know

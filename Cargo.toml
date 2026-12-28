@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/puppy-core", "crates/puppy-proto", "crates/puppy-testserver", "crates/puppy-daemon", "crates/puppy-torrent", "crates/puppy-client", "crates/puppy-tui", "crates/puppy"]
+# The GUI prototype has its own Cargo.lock and target folder.
+exclude = ["crates/puppy-gui"]
 
 [workspace.package]
 version = "0.2.9"

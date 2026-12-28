@@ -1,0 +1,115 @@
+import { ListView, Palette } from "std-widgets.slint";
+import { Row, Tone, Data, Actions, Theme } from "types.slint";
+
+/// A thin rounded bar; unknown progress shows as an empty track.
+export component Bar inherits Rectangle {
+    in property <float> value;
+    in property <Tone> tone;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.track;
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-value: max(0, root.value);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 1;
+
+    Rectangle {
+        x: 0;
+        width: root.width * clamp(root.value, 0, 1);
+        background: Theme.tone(root.tone);
+        border-radius: 3px;
+    }
+}
+
+component RowView inherits Rectangle {
+    in property <Row> item;
+    in property <bool> selected;
+    callback clicked <=> touch.clicked;
+    callback opened <=> touch.double-clicked;
+
+    height: 72px;
+    accessible-role: list-item;
+    accessible-label: root.item.name + ", " + root.item.status;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
+
+    Rectangle {
+        x: 8px;
+        y: 2px;
+        width: parent.width - 16px;
+        height: parent.height - 4px;
+        border-radius: 8px;
+        background: root.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+        animate background { duration: 120ms; }
+
+        touch := TouchArea { }
+
+        VerticalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            alignment: center;
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: root.item.name;
+                    font-size: 14px;
+                    font-weight: 600;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: root.item.percent;
+                    color: Theme.dim;
+                    horizontal-alignment: right;
+                }
+            }
+            Bar { value: root.item.progress; tone: root.item.tone; }
+            Text {
+                text: root.item.status;
+                font-size: 12px;
+                color: root.item.tone == Tone.bad || root.item.tone == Tone.warn ? Theme.tone(root.item.tone) : Theme.dim;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+export component DownloadList inherits Rectangle {
+    /// Scrolls row `index` into view.
+    public function reveal(index: int) {
+        if index * 72px < -view.content-y {
+            view.content-y = -index * 72px;
+        } else if (index + 1) * 72px > -view.content-y + view.visible-height {
+            view.content-y = view.visible-height - (index + 1) * 72px;
+        }
+    }
+
+    view := ListView {
+        for row in Data.rows: RowView {
+            item: row;
+            selected: row.id == Data.detail.id;
+            clicked => { Actions.select(row.id); }
+            opened => { Actions.show-folder(row.id); }
+        }
+    }
+
+    // With a banner up, that already says what is wrong.
+    if Data.rows.length == 0 && Data.banner == "": VerticalLayout {
+        alignment: center;
+        spacing: 8px;
+        Text {
+            text: Data.connected ? "No downloads yet" : "Connecting to puppy…";
+            font-size: 18px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+        if Data.connected: Text {
+            text: "Add a web address, magnet link, .torrent or .meta4 file.";
+            color: Theme.dim;
+            horizontal-alignment: center;
+        }
+    }
+}

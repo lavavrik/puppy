@@ -1,0 +1,167 @@
+import { Button, Palette } from "std-widgets.slint";
+import { Data, Actions, Theme, Tone } from "types.slint";
+import { DownloadList } from "list.slint";
+import { DetailPane } from "detail.slint";
+import { AddSheet, RemoveSheet, AboutSheet } from "dialogs.slint";
+
+export { Data, Actions, Theme }
+
+enum Open { none, add, remove, about }
+
+component Separator inherits Rectangle { background: Theme.line; }
+
+/// A colored strip with a message and one button.
+component Notice inherits Rectangle {
+    in property <Tone> tone;
+    in property <string> text;
+    in property <string> action;
+    callback clicked <=> button.clicked;
+    background: Theme.tone(root.tone).with-alpha(16%);
+    vertical-stretch: 0;
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 16px;
+        spacing: 12px;
+        Text {
+            text: root.text;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        button := Button { visible: root.action != ""; text: root.action; }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "puppy";
+    preferred-width: 1000px;
+    preferred-height: 640px;
+    min-width: 720px;
+    min-height: 420px;
+    default-font-size: 13px;
+
+    property <Open> open: none;
+    /// The download the remove sheet is about: the selection may change under it.
+    property <string> remove-id;
+    property <string> remove-name;
+
+    function show-remove() {
+        if Data.detail.id != "" {
+            root.remove-id = Data.detail.id;
+            root.remove-name = Data.detail.name;
+            root.open = Open.remove;
+        }
+    }
+    function close-sheet() {
+        root.open = Open.none;
+        keys.focus();
+    }
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.modifiers.control && event.text == "n" {
+                root.open = Open.add;
+                return accept;
+            }
+            if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                list.reveal(Actions.step(event.text == Key.UpArrow ? -1 : 1));
+                return accept;
+            }
+            if event.text == Key.Delete {
+                root.show-remove();
+                return accept;
+            }
+            if event.text == " " {
+                if Data.detail.can-pause {
+                    Actions.pause(Data.detail.id);
+                } else if Data.detail.can-resume {
+                    Actions.resume(Data.detail.id);
+                }
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+                Button {
+                    text: "Add download";
+                    icon: @image-url("icons/add.svg");
+                    colorize-icon: true;
+                    primary: true;
+                    enabled: Data.connected;
+                    clicked => { root.open = Open.add; }
+                }
+                Button {
+                    text: "Pause";
+                    icon: @image-url("icons/pause.svg");
+                    colorize-icon: true;
+                    enabled: Data.detail.can-pause;
+                    clicked => { Actions.pause(Data.detail.id); }
+                }
+                Button {
+                    text: "Resume";
+                    icon: @image-url("icons/resume.svg");
+                    colorize-icon: true;
+                    enabled: Data.detail.can-resume;
+                    clicked => { Actions.resume(Data.detail.id); }
+                }
+                if Data.detail.can-restart: Button {
+                    text: "Start over";
+                    icon: @image-url("icons/restart.svg");
+                    colorize-icon: true;
+                    clicked => { Actions.restart(Data.detail.id); }
+                }
+                Button {
+                    text: "Remove";
+                    icon: @image-url("icons/remove.svg");
+                    colorize-icon: true;
+                    enabled: Data.detail.id != "" && Data.connected;
+                    clicked => { root.show-remove(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "About"; clicked => { root.open = Open.about; } }
+            }
+            Separator { height: 1px; }
+            if Data.banner != "": Notice {
+                tone: Tone.warn;
+                text: Data.banner;
+                action: Data.can-restart-daemon ? "Restart puppy" : "";
+                clicked => { Actions.restart-daemon(); }
+            }
+            if Data.error != "": Notice {
+                tone: Tone.bad;
+                text: Data.error;
+                action: "Dismiss";
+                clicked => { Data.error = ""; }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                list := DownloadList { horizontal-stretch: 1; }
+                Separator { width: 1px; }
+                DetailPane { width: 320px; }
+            }
+            Separator { height: 1px; }
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 16px;
+                Text { text: Data.summary; color: Theme.dim; horizontal-stretch: 1; overflow: elide; }
+                Text { text: "Down " + Data.down; }
+                Text { text: "Up " + Data.up; color: Theme.dim; }
+            }
+        }
+    }
+
+    if root.open == Open.add: AddSheet { close => { root.close-sheet(); } }
+    if root.open == Open.remove: RemoveSheet {
+        id: root.remove-id;
+        name: root.remove-name;
+        close => { root.close-sheet(); }
+    }
+    if root.open == Open.about: AboutSheet { close => { root.close-sheet(); } }
+}

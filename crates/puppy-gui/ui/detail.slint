@@ -1,0 +1,145 @@
+import { Button, ScrollView, Palette } from "std-widgets.slint";
+import { Tone, Data, Actions, Theme } from "types.slint";
+import { Bar } from "list.slint";
+
+component Heading inherits Text {
+    font-size: 12px;
+    font-weight: 600;
+    color: Theme.dim;
+}
+
+/// The last two minutes of download speed, one bar per second.
+component SpeedGraph inherits Rectangle {
+    height: 64px;
+    background: Theme.panel;
+    border-radius: 6px;
+    clip: true;
+    for speed[i] in Data.speeds: Rectangle {
+        property <length> step: root.width / 120;
+        x: root.width - (Data.speeds.length - i) * self.step;
+        width: max(1px, self.step - 0.5px);
+        height: speed * (root.height - 6px);
+        y: root.height - self.height;
+        background: Theme.tone(Tone.busy).with-alpha(70%);
+    }
+}
+
+/// Which parts of the file are here: each connection's segment, or a torrent's pieces.
+component SegmentMap inherits Rectangle {
+    height: 18px;
+    background: Theme.track;
+    border-radius: 4px;
+    clip: true;
+    for cell in Data.cells: Rectangle {
+        x: cell.x * root.width;
+        width: cell.width * root.width;
+        Rectangle {
+            x: 0;
+            width: parent.width * cell.fill;
+            background: Theme.tone(cell.active ? Tone.busy : Tone.good);
+        }
+        // Where the next segment starts.
+        Rectangle {
+            x: 0;
+            width: cell.x > 0 && cell.width * root.width > 4px ? 1px : 0px;
+            background: Palette.background;
+        }
+    }
+}
+
+export component DetailPane inherits Rectangle {
+    background: Theme.panel;
+
+    if Data.detail.id == "": Text {
+        text: "Select a download to see its details";
+        color: Theme.dim;
+        width: parent.width - 32px;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+    }
+
+    if Data.detail.id != "": ScrollView {
+        VerticalLayout {
+            padding: 16px;
+            spacing: 16px;
+            alignment: start;
+
+            Text {
+                text: Data.detail.name;
+                font-size: 16px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+
+            VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    Text {
+                        text: Data.detail.state;
+                        color: Theme.tone(Data.detail.tone);
+                        font-weight: 600;
+                        horizontal-stretch: 1;
+                    }
+                    Text { text: Data.detail.percent; }
+                }
+                Bar { value: Data.detail.progress; tone: Data.detail.tone; }
+            }
+
+            if Data.detail.problem != "": Text {
+                text: Data.detail.problem;
+                color: Theme.tone(Data.detail.tone);
+                wrap: word-wrap;
+            }
+
+            if Data.detail.choosing: VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: "This torrent has several files. To pick some of them, use the terminal dashboard for now.";
+                    wrap: word-wrap;
+                }
+                Button {
+                    text: "Download all files";
+                    primary: true;
+                    clicked => { Actions.choose-all(Data.detail.id); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                if Data.detail.can-open: Button {
+                    text: "Open file";
+                    clicked => { Actions.open-file(Data.detail.id); }
+                }
+                Button {
+                    text: "Show in folder";
+                    clicked => { Actions.show-folder(Data.detail.id); }
+                }
+            }
+
+            if Data.speeds.length > 0: VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    Heading { text: "Speed"; horizontal-stretch: 1; }
+                    Heading { text: Data.detail.speed; }
+                }
+                SpeedGraph { }
+            }
+
+            if Data.cells.length > 0: VerticalLayout {
+                spacing: 6px;
+                Heading { text: "Downloaded parts"; }
+                SegmentMap { }
+            }
+
+            VerticalLayout {
+                spacing: 10px;
+                for field in Data.fields: VerticalLayout {
+                    spacing: 2px;
+                    Heading { text: field.label; }
+                    Text { text: field.value; wrap: char-wrap; }
+                }
+            }
+        }
+    }
+}

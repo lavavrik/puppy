@@ -1,0 +1,132 @@
+import { Button, LineEdit, CheckBox, AboutSlint, Palette } from "std-widgets.slint";
+import { Tone, Data, Actions, Theme } from "types.slint";
+
+/// A panel over the dimmed window. Escape closes it.
+component Sheet inherits Rectangle {
+    in property <string> title;
+    in property <length> panel-width: 480px;
+    /// Off for a sheet that focuses a field of its own.
+    in property <bool> takes-focus: true;
+    callback close();
+    background: #00000080;
+
+    // Swallows clicks meant for the window below.
+    TouchArea { }
+
+    keys := FocusScope {
+        init => {
+            if root.takes-focus {
+                self.focus();
+            }
+        }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+            }
+            return accept;
+        }
+
+        Rectangle {
+            width: min(root.panel-width, root.width - 32px);
+            height: content.preferred-height;
+            background: Palette.background;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000060;
+
+            content := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text {
+                    text: root.title;
+                    font-size: 18px;
+                    font-weight: 700;
+                }
+                @children
+            }
+        }
+    }
+}
+
+export component AddSheet inherits Sheet {
+    title: "Add download";
+    takes-focus: false;
+    property <string> problem;
+
+    function submit() {
+        root.problem = Actions.add(source.text, dir.text, checksum.text, paused.checked);
+        if root.problem == "" {
+            root.close();
+        }
+    }
+
+    Text { text: "Address"; }
+    source := LineEdit {
+        placeholder-text: "Web address, magnet link, .torrent or .meta4";
+        init => { self.focus(); }
+        edited => { root.problem = ""; }
+        accepted => { root.submit(); }
+    }
+    Text { text: "Save to"; }
+    dir := LineEdit {
+        placeholder-text: Data.download-dir;
+        edited => { root.problem = ""; }
+        accepted => { root.submit(); }
+    }
+    Text { text: "Checksum (optional)"; }
+    checksum := LineEdit {
+        placeholder-text: "sha256=…";
+        edited => { root.problem = ""; }
+        accepted => { root.submit(); }
+    }
+    paused := CheckBox { text: "Add paused"; }
+    if root.problem != "": Text {
+        text: root.problem;
+        color: Theme.tone(Tone.bad);
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        Button { text: "Cancel"; clicked => { root.close(); } }
+        Button { text: "Add"; primary: true; clicked => { root.submit(); } }
+    }
+}
+
+export component RemoveSheet inherits Sheet {
+    in property <string> id;
+    in property <string> name;
+    title: "Remove download?";
+    panel-width: 420px;
+
+    Text { text: root.name; wrap: word-wrap; }
+    delete-files := CheckBox { text: "Also delete the downloaded files"; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        Button { text: "Cancel"; clicked => { root.close(); } }
+        Button {
+            text: delete-files.checked ? "Remove and delete files" : "Remove";
+            primary: true;
+            clicked => {
+                Actions.remove(root.id, delete-files.checked);
+                root.close();
+            }
+        }
+    }
+}
+
+export component AboutSheet inherits Sheet {
+    title: "puppy";
+    panel-width: 360px;
+
+    Text { text: Data.versions; color: Theme.dim; wrap: word-wrap; }
+    // Shown for Slint's royalty-free license: keep it reachable from the main window.
+    AboutSlint { height: 120px; }
+    HorizontalLayout {
+        alignment: end;
+        Button { text: "Close"; primary: true; clicked => { root.close(); } }
+    }
+}

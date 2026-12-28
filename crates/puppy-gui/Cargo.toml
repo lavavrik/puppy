@@ -1,0 +1,35 @@
+# A prototype, kept out of the workspace so the main build, CI and releases are not
+# affected by Slint (see `exclude` in the root Cargo.toml). Build it from this folder.
+[package]
+name = "puppy-gui"
+description = "A desktop window for the puppy download manager (prototype)"
+version = "0.2.9"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/lavavrik/puppy"
+publish = false
+
+[dependencies]
+puppy-core = { path = "../puppy-core" }
+puppy-daemon = { path = "../puppy-daemon" }
+puppy-proto = { path = "../puppy-proto" }
+# For what the dashboard already has besides its terminal UI: the daemon connection and
+# its commands (`api`), the add form's parsing, the rules for what a download allows,
+# speed history and text formatting.
+puppy-tui = { path = "../puppy-tui" }
+anyhow = "1"
+slint = "1.19"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[dev-dependencies]
+tempfile = "3"
+
+# As the workspace's own: `cargo build --profile dist` for binaries to hand out.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true

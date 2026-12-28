@@ -1,0 +1,100 @@
+import { Palette } from "std-widgets.slint";
+
+/// What a state looks like: the color of its bar and label.
+export enum Tone { muted, busy, good, warn, bad }
+
+/// One download in the list.
+export struct Row {
+    id: string,
+    name: string,
+    status: string,
+    percent: string,
+    /// 0..1; negative when the size is unknown.
+    progress: float,
+    tone: Tone,
+}
+
+/// One stretch of the segment or piece map; `x`, `width` and `fill` are fractions.
+export struct Cell { x: float, width: float, fill: float, active: bool }
+
+export struct Field { label: string, value: string }
+
+/// The selected download.
+export struct Detail {
+    id: string,
+    name: string,
+    state: string,
+    tone: Tone,
+    percent: string,
+    progress: float,
+    /// Why it failed or needs attention; empty otherwise.
+    problem: string,
+    /// The speed now and the peak.
+    speed: string,
+    can-pause: bool,
+    can-resume: bool,
+    can-restart: bool,
+    /// Finished, so the file itself can be opened.
+    can-open: bool,
+    /// A torrent waiting for a file choice.
+    choosing: bool,
+}
+
+/// State the host pushes in.
+export global Data {
+    in property <[Row]> rows;
+    in property <Detail> detail;
+    in property <[Field]> fields;
+    in property <[Cell]> cells;
+    /// Download speeds, oldest first, as fractions of the peak.
+    in property <[float]> speeds;
+    in property <string> summary;
+    in property <string> down;
+    in property <string> up;
+    in property <string> download-dir;
+    in property <string> versions;
+    in property <bool> connected;
+    /// A connection problem; empty when there is none.
+    in property <string> banner;
+    /// The daemon speaks another protocol version: offer to restart it.
+    in property <bool> can-restart-daemon;
+    /// The last failed command; empty when dismissed.
+    in-out property <string> error;
+}
+
+/// What the user asks for.
+export global Actions {
+    callback select(id: string);
+    /// Moves the selection by `n` rows and returns the new index (-1: none).
+    callback step(n: int) -> int;
+    callback pause(id: string);
+    callback resume(id: string);
+    callback restart(id: string);
+    callback remove(id: string, delete-files: bool);
+    callback show-folder(id: string);
+    callback open-file(id: string);
+    callback choose-all(id: string);
+    callback restart-daemon();
+    /// Returns what is wrong with the form, or "" once the download is on its way.
+    callback add(source: string, dir: string, checksum: string, paused: bool) -> string;
+}
+
+export global Theme {
+    /// Follows the system unless the host sets it.
+    in-out property <ColorScheme> scheme <=> Palette.color-scheme;
+    out property <bool> is-dark: root.scheme == ColorScheme.dark;
+    out property <color> dim: Palette.foreground.mix(Palette.background, 62%);
+    out property <color> track: Palette.foreground.with-alpha(12%);
+    out property <color> line: Palette.foreground.with-alpha(14%);
+    out property <color> panel: Palette.foreground.with-alpha(4%);
+    out property <color> hover: Palette.foreground.with-alpha(6%);
+    out property <color> selected: tone(Tone.busy).with-alpha(is-dark ? 22% : 14%);
+
+    public pure function tone(t: Tone) -> color {
+        if t == Tone.busy { return is-dark ? #89b4fa : #1e66f5; }
+        if t == Tone.good { return is-dark ? #a6e3a1 : #2f8a1f; }
+        if t == Tone.warn { return is-dark ? #f9e2af : #a86400; }
+        if t == Tone.bad { return is-dark ? #f38ba8 : #d20f39; }
+        return dim;
+    }
+}
