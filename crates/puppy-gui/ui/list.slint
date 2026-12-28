@@ -1,5 +1,5 @@
-import { ListView, Palette } from "std-widgets.slint";
-import { Row, Tone, Data, Actions, Theme } from "types.slint";
+import { ListView, LineEdit, ComboBox, Palette } from "std-widgets.slint";
+import { Row, Tone, Data, Actions, Theme, SheetKind } from "types.slint";
 
 /// A thin rounded bar; unknown progress shows as an empty track.
 export component Bar inherits Rectangle {
@@ -27,6 +27,8 @@ component RowView inherits Rectangle {
     in property <bool> selected;
     callback clicked <=> touch.clicked;
     callback opened <=> touch.double-clicked;
+    /// Right-clicked, at this place in the window.
+    callback menu(at: Point);
 
     height: 72px;
     accessible-role: list-item;
@@ -43,7 +45,16 @@ component RowView inherits Rectangle {
         background: root.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
         animate background { duration: 120ms; }
 
-        touch := TouchArea { }
+        touch := TouchArea {
+            pointer-event(event) => {
+                if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+                    root.menu({
+                        x: self.absolute-position.x + self.mouse-x,
+                        y: self.absolute-position.y + self.mouse-y,
+                    });
+                }
+            }
+        }
 
         VerticalLayout {
             padding-left: 12px;
@@ -77,7 +88,20 @@ component RowView inherits Rectangle {
     }
 }
 
-export component DownloadList inherits Rectangle {
+export component DownloadList inherits VerticalLayout {
+    callback open-sheet(kind: SheetKind);
+    /// Leaves the filter field.
+    callback done();
+
+    public function focus-filter() {
+        filter.focus();
+        filter.select-all();
+    }
+    public function clear-filter() {
+        filter.text = "";
+        state.current-index = 0;
+        Actions.filter("", 0);
+    }
     /// Scrolls row `index` into view.
     public function reveal(index: int) {
         if index * 72px < -view.content-y {
@@ -87,12 +111,75 @@ export component DownloadList inherits Rectangle {
         }
     }
 
+    bar := HorizontalLayout {
+        // Nothing to filter in an empty window.
+        height: Data.any-downloads ? self.preferred-height : 0px;
+        visible: Data.any-downloads;
+        padding: 8px;
+        padding-bottom: 4px;
+        spacing: 8px;
+        filter := LineEdit {
+            placeholder-text: "Filter by name or address";
+            edited(text) => { Actions.filter(text, state.current-index); }
+            accepted => { root.done(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.clear-filter();
+                    root.done();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        // The order is the host's (`view::in_state`).
+        state := ComboBox {
+            width: 150px;
+            model: ["All", "Downloading", "Queued", "Paused", "Finished", "Seeding", "Failed", "Will retry", "Choosing files", "Needs attention"];
+            selected => {
+                Actions.filter(filter.text, self.current-index);
+                root.done();
+            }
+        }
+    }
+
+    body := Rectangle {
+    vertical-stretch: 1;
+    context := ContextMenuArea {
+        enabled: false;
+        Menu {
+            MenuItem { title: "Pause"; enabled: Data.can.pause; activated => { Actions.pause(Data.detail.id); } }
+            MenuItem { title: "Resume"; enabled: Data.can.resume; activated => { Actions.resume(Data.detail.id); } }
+            MenuItem { title: "Start over"; enabled: Data.can.restart; activated => { Actions.restart(Data.detail.id); } }
+            MenuSeparator { }
+            MenuItem { title: "Speed limit…"; enabled: Data.can.limit; activated => { root.open-sheet(SheetKind.limit); } }
+            MenuItem { title: "Seeding…"; enabled: Data.can.seed; activated => { root.open-sheet(SheetKind.seed); } }
+            MenuItem { title: "Files…"; enabled: Data.can.files; activated => { Actions.choose-files(Data.detail.id); } }
+            MenuSeparator { }
+            MenuItem { title: "Move up"; enabled: Data.can.move-up; activated => { Actions.move(Data.detail.id, -1); } }
+            MenuItem { title: "Move down"; enabled: Data.can.move-down; activated => { Actions.move(Data.detail.id, 1); } }
+            MenuItem { title: "Move to the front"; enabled: Data.can.move-up; activated => { Actions.move(Data.detail.id, -2); } }
+            MenuItem { title: "Move to the end"; enabled: Data.can.move-down; activated => { Actions.move(Data.detail.id, 2); } }
+            MenuSeparator { }
+            MenuItem { title: "Open file"; enabled: Data.can.open; activated => { Actions.open-file(Data.detail.id); } }
+            MenuItem { title: "Show in folder"; enabled: Data.can.any; activated => { Actions.show-folder(Data.detail.id); } }
+            MenuSeparator { }
+            MenuItem { title: "Remove…"; enabled: Data.can.remove; activated => { root.open-sheet(SheetKind.remove); } }
+        }
+    }
+
     view := ListView {
         for row in Data.rows: RowView {
             item: row;
             selected: row.id == Data.detail.id;
             clicked => { Actions.select(row.id); }
             opened => { Actions.show-folder(row.id); }
+            menu(at) => {
+                Actions.select(row.id);
+                context.show({
+                    x: at.x - context.absolute-position.x,
+                    y: at.y - context.absolute-position.y,
+                });
+            }
         }
     }
 
@@ -101,15 +188,16 @@ export component DownloadList inherits Rectangle {
         alignment: center;
         spacing: 8px;
         Text {
-            text: Data.connected ? "No downloads yet" : "Connecting to puppy…";
+            text: !Data.connected ? "Connecting to puppy…" : Data.filtered-out ? "No download matches" : "No downloads yet";
             font-size: 18px;
             font-weight: 600;
             horizontal-alignment: center;
         }
-        if Data.connected: Text {
+        if Data.connected && !Data.filtered-out: Text {
             text: "Add a web address, magnet link, .torrent or .meta4 file.";
             color: Theme.dim;
             horizontal-alignment: center;
         }
+    }
     }
 }

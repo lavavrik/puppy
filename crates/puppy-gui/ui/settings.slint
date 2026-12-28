@@ -1,0 +1,140 @@
+import { Button, LineEdit, SpinBox, TabWidget } from "std-widgets.slint";
+import { Tone, Data, Actions, Theme } from "types.slint";
+import { Sheet, Labeled, Problem } from "dialogs.slint";
+
+component Hint inherits Text {
+    color: Theme.dim;
+    wrap: word-wrap;
+}
+
+component QueuePage inherits VerticalLayout {
+    callback saved();
+    property <string> problem;
+    padding: 14px;
+    spacing: 12px;
+    alignment: start;
+
+    function save() {
+        root.problem = Actions.set-queue(max.value, down.text, up.text);
+        if root.problem == "" {
+            root.saved();
+        }
+    }
+
+    Labeled {
+        label: "Downloads at once";
+        HorizontalLayout {
+            alignment: start;
+            max := SpinBox { minimum: 1; maximum: 1000; value: Data.max-active; }
+        }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        Labeled {
+            label: "Download limit for everything";
+            down := LineEdit {
+                placeholder-text: "500k, 2M; empty: none";
+                text: Data.global-down;
+                accepted => { root.save(); }
+            }
+        }
+        Labeled {
+            label: "Upload limit for everything";
+            up := LineEdit {
+                placeholder-text: "500k, 2M; empty: none";
+                text: Data.global-up;
+                accepted => { root.save(); }
+            }
+        }
+    }
+    if root.problem != "": Problem { text: root.problem; }
+    HorizontalLayout {
+        alignment: start;
+        Button { text: "Save"; primary: true; enabled: Data.connected; clicked => { root.save(); } }
+    }
+    Hint { text: "Downloads go to " + Data.download-dir + ". That and the rest is set in config.toml, read when puppy starts."; }
+}
+
+component BrowsersPage inherits VerticalLayout {
+    padding: 14px;
+    spacing: 10px;
+    alignment: start;
+    init => { Actions.load-browsers(); }
+
+    Hint { text: "With puppy's extension, a browser hands its downloads to puppy. Connect the browser here first."; }
+    for b in Data.browsers: HorizontalLayout {
+        spacing: 12px;
+        Text { text: b.name; font-weight: 600; vertical-alignment: center; width: 90px; }
+        Text {
+            text: b.status;
+            color: Theme.tone(b.tone);
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if b.found && b.registered && b.tone == Tone.warn: Button {
+            text: "Repair";
+            clicked => {
+                toggle.focus();
+                Actions.register-browser(b.id, true);
+            }
+        }
+        // One button that stays: one that went away on a click would take the keyboard
+        // focus with it, and Escape would do nothing.
+        toggle := Button {
+            visible: b.found || b.registered;
+            text: b.registered ? "Disconnect" : "Connect";
+            clicked => { Actions.register-browser(b.id, !b.registered); }
+        }
+    }
+    if Data.browsers-problem != "": Problem { text: Data.browsers-problem; }
+}
+
+component ServersPage inherits VerticalLayout {
+    padding: 14px;
+    spacing: 12px;
+    alignment: start;
+
+    Hint { text: "Downloads over SFTP need a server whose key you trust. Compare the fingerprint with what the server's administrator gives you."; }
+    HorizontalLayout {
+        spacing: 8px;
+        server := LineEdit {
+            placeholder-text: "Server, or server:port";
+            edited => { Actions.forget-key(); }
+            accepted => { Actions.fetch-key(self.text); }
+        }
+        Button {
+            text: Data.key-busy ? "Asking…" : "Get key";
+            enabled: !Data.key-busy;
+            clicked => { Actions.fetch-key(server.text); }
+        }
+    }
+    if Data.key-text != "": Text {
+        text: Data.key-text;
+        color: Data.key-tone == Tone.muted ? Theme.text : Theme.tone(Data.key-tone);
+        wrap: word-wrap;
+    }
+    if Data.key-ask: HorizontalLayout {
+        alignment: start;
+        Button {
+            text: Data.key-tone == Tone.bad ? "Trust it anyway" : "Trust this key";
+            clicked => {
+                server.focus();
+                Actions.trust-key();
+            }
+        }
+    }
+}
+
+export component SettingsSheet inherits Sheet {
+    title: "Settings";
+    dismiss: "Close";
+    panel-width: 580px;
+
+    TabWidget {
+        height: 330px;
+        Tab { title: "Queue"; QueuePage { saved => { root.close(); } } }
+        Tab { title: "Browsers"; BrowsersPage { } }
+        Tab { title: "SFTP servers"; ServersPage { } }
+    }
+}

@@ -5,6 +5,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod backend;
+mod cli;
 mod locate;
 mod view;
 mod window;
@@ -15,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
+use backend::Env;
 use puppy_daemon::config::Config;
 use puppy_daemon::paths::Paths;
 use puppy_tui::api::ClientApi;
@@ -29,8 +31,16 @@ fn main() -> anyhow::Result<()> {
     };
     let exe = locate::puppy();
     let missing = exe.is_none();
-    let api = ClientApi::new(paths, exe.unwrap_or_else(|| PathBuf::from("puppy")))
-        .with_http(config.http_config());
+    let exe = exe.unwrap_or_else(|| PathBuf::from("puppy"));
+    let known_hosts = paths.known_hosts();
+    let mut http = config.http_config();
+    http.sftp.trusted_hosts = Some(known_hosts.clone());
+    let env = Env {
+        api: Arc::new(ClientApi::new(paths, exe.clone()).with_http(http.clone())),
+        exe,
+        http,
+        known_hosts,
+    };
 
     let ui = MainWindow::new().context("cannot open a window")?;
     let theme = ui.global::<Theme>();
@@ -40,7 +50,7 @@ fn main() -> anyhow::Result<()> {
         _ => {}
     }
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let backend = backend::Backend::start(Arc::new(api), tx).context("cannot start")?;
+    let backend = backend::Backend::start(env, tx).context("cannot start")?;
     window::connect(&ui, backend.sender(), rx, missing)?;
     if let Some(e) = config_error {
         ui.global::<Data>().set_error(e.into());

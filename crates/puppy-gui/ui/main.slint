@@ -1,13 +1,12 @@
 import { Button, Palette } from "std-widgets.slint";
-import { Data, Actions, Theme, Tone } from "types.slint";
+import { Data, Actions, Theme, Tone, SheetKind, Adding } from "types.slint";
 import { DownloadList } from "list.slint";
 import { DetailPane } from "detail.slint";
 import { PickerSheet } from "picker.slint";
-import { AddSheet, RemoveSheet, AboutSheet } from "dialogs.slint";
+import { AddSheet, ImportSheet, RemoveSheet, LimitSheet, SeedSheet, KeysSheet, AboutSheet } from "dialogs.slint";
+import { SettingsSheet } from "settings.slint";
 
-export { Data, Actions, Theme }
-
-enum Open { none, add, remove, about }
+export { Data, Actions, Theme, Adding }
 
 component Separator inherits Rectangle { background: Theme.line; }
 
@@ -41,54 +40,166 @@ export component MainWindow inherits Window {
     min-height: 420px;
     default-font-size: 13px;
 
-    property <Open> open: none;
-    /// The download the remove sheet is about: the selection may change under it.
-    property <string> remove-id;
-    property <string> remove-name;
+    /// The download the open sheet is about: the selection may change under it.
+    property <string> about-id;
+    property <string> about-name;
+    property <bool> paste;
     /// The picker opens by itself, but never over another sheet: it waits its turn.
-    property <bool> picking: Data.picker-open && root.open == Open.none;
-    changed picking => {
-        if !root.picking {
+    property <bool> picking: Data.picker-open && Data.sheet == SheetKind.none;
+    property <bool> idle: Data.sheet == SheetKind.none && !Data.picker-open;
+    changed idle => {
+        if root.idle {
             keys.focus();
         }
     }
 
-    function show-remove() {
-        if Data.detail.id != "" {
-            root.remove-id = Data.detail.id;
-            root.remove-name = Data.detail.name;
-            root.open = Open.remove;
-        }
+    function open-sheet(kind: SheetKind) {
+        root.about-id = Data.detail.id;
+        root.about-name = Data.detail.name;
+        root.paste = false;
+        Data.sheet = kind;
     }
     function close-sheet() {
-        root.open = Open.none;
-        keys.focus();
+        if Data.sheet == SheetKind.add || Data.sheet == SheetKind.import {
+            Actions.clear-adding();
+        }
+        Data.sheet = SheetKind.none;
+    }
+    function move(by: int) {
+        if by < 0 ? Data.can.move-up : Data.can.move-down {
+            Actions.move(Data.detail.id, by);
+        }
+    }
+    /// The dashboard's keys.
+    function letter(key: string) -> bool {
+        if key == "a" && Data.connected {
+            root.open-sheet(SheetKind.add);
+        } else if key == "p" && Data.can.pause {
+            Actions.pause(Data.detail.id);
+        } else if key == "r" && Data.can.resume {
+            Actions.resume(Data.detail.id);
+        } else if key == "R" && Data.can.restart {
+            Actions.restart(Data.detail.id);
+        } else if key == "d" && Data.can.remove {
+            root.open-sheet(SheetKind.remove);
+        } else if key == "l" && Data.can.limit {
+            root.open-sheet(SheetKind.limit);
+        } else if key == "L" {
+            root.open-sheet(SheetKind.settings);
+        } else if key == "s" && Data.can.seed {
+            root.open-sheet(SheetKind.seed);
+        } else if key == "c" && Data.can.files {
+            Actions.choose-files(Data.detail.id);
+        } else if key == "o" {
+            Actions.show-folder(Data.detail.id);
+        } else if key == "O" && Data.can.open {
+            Actions.open-file(Data.detail.id);
+        } else if key == "+" && Data.connected {
+            Actions.set-queue(Data.max-active + 1, Data.global-down, Data.global-up);
+        } else if key == "-" && Data.connected && Data.max-active > 1 {
+            Actions.set-queue(Data.max-active - 1, Data.global-down, Data.global-up);
+        } else if key == "K" {
+            root.move(-1);
+        } else if key == "J" {
+            root.move(1);
+        } else if key == "/" {
+            list.focus-filter();
+        } else if key == "?" {
+            root.open-sheet(SheetKind.keys);
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    MenuBar {
+        Menu {
+            title: "File";
+            MenuItem { title: "Add downloads…"; enabled: root.idle && Data.connected; shortcut: @keys(Control + N); activated => { root.open-sheet(SheetKind.add); } }
+            MenuItem { title: "Add from a list…"; enabled: root.idle && Data.connected; activated => { root.open-sheet(SheetKind.import); } }
+            MenuItem { title: "Open the download folder"; activated => { Actions.show-folder(""); } }
+            MenuSeparator { }
+            MenuItem { title: "Settings…"; enabled: root.idle; activated => { root.open-sheet(SheetKind.settings); } }
+            MenuSeparator { }
+            MenuItem { title: "Stop all downloads and quit"; enabled: root.idle && Data.connected; activated => { Actions.stop-daemon(); } }
+            MenuItem { title: "Quit"; shortcut: @keys(Control + Q); activated => { Actions.quit(); } }
+        }
+        Menu {
+            title: "Download";
+            MenuItem { title: "Pause"; enabled: root.idle && Data.can.pause; activated => { Actions.pause(Data.detail.id); } }
+            MenuItem { title: "Resume"; enabled: root.idle && Data.can.resume; activated => { Actions.resume(Data.detail.id); } }
+            MenuItem { title: "Start over"; enabled: root.idle && Data.can.restart; activated => { Actions.restart(Data.detail.id); } }
+            MenuSeparator { }
+            MenuItem { title: "Speed limit…"; enabled: root.idle && Data.can.limit; activated => { root.open-sheet(SheetKind.limit); } }
+            MenuItem { title: "Seeding…"; enabled: root.idle && Data.can.seed; activated => { root.open-sheet(SheetKind.seed); } }
+            MenuItem { title: "Files…"; enabled: root.idle && Data.can.files; activated => { Actions.choose-files(Data.detail.id); } }
+            MenuSeparator { }
+            MenuItem { title: "Move up"; enabled: root.idle && Data.can.move-up; activated => { Actions.move(Data.detail.id, -1); } }
+            MenuItem { title: "Move down"; enabled: root.idle && Data.can.move-down; activated => { Actions.move(Data.detail.id, 1); } }
+            MenuItem { title: "Move to the front"; enabled: root.idle && Data.can.move-up; activated => { Actions.move(Data.detail.id, -2); } }
+            MenuItem { title: "Move to the end"; enabled: root.idle && Data.can.move-down; activated => { Actions.move(Data.detail.id, 2); } }
+            MenuSeparator { }
+            MenuItem { title: "Open file"; enabled: root.idle && Data.can.open; activated => { Actions.open-file(Data.detail.id); } }
+            MenuItem { title: "Show in folder"; enabled: root.idle && Data.can.any; activated => { Actions.show-folder(Data.detail.id); } }
+            MenuSeparator { }
+            MenuItem { title: "Remove…"; enabled: root.idle && Data.can.remove; activated => { root.open-sheet(SheetKind.remove); } }
+        }
+        Menu {
+            title: "Queue";
+            MenuItem { title: "Pause all"; enabled: root.idle && Data.connected; activated => { Actions.all("pause"); } }
+            MenuItem { title: "Resume all"; enabled: root.idle && Data.connected; activated => { Actions.all("resume"); } }
+            MenuItem { title: "Start all failed over"; enabled: root.idle && Data.connected; activated => { Actions.all("restart"); } }
+        }
+        Menu {
+            title: "View";
+            MenuItem { title: "Filter"; enabled: root.idle && Data.any-downloads; shortcut: @keys(Control + F); activated => { list.focus-filter(); } }
+            MenuSeparator { }
+            MenuItem { title: "Light"; activated => { Theme.scheme = ColorScheme.light; } }
+            MenuItem { title: "Dark"; activated => { Theme.scheme = ColorScheme.dark; } }
+        }
+        Menu {
+            title: "Help";
+            MenuItem { title: "Keyboard"; enabled: root.idle; activated => { root.open-sheet(SheetKind.keys); } }
+            MenuItem { title: "About and updates"; enabled: root.idle; activated => { root.open-sheet(SheetKind.about); } }
+        }
     }
 
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(event) => {
-            if event.modifiers.control && event.text == "n" {
-                root.open = Open.add;
-                return accept;
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                if event.modifiers.control && event.text == "v" && Data.connected {
+                    root.open-sheet(SheetKind.add);
+                    root.paste = true;
+                    return accept;
+                }
+                return reject;
             }
             if event.text == Key.UpArrow || event.text == Key.DownArrow {
-                list.reveal(Actions.step(event.text == Key.UpArrow ? -1 : 1));
-                return accept;
-            }
-            if event.text == Key.Delete {
-                root.show-remove();
-                return accept;
-            }
-            if event.text == " " {
-                if Data.detail.can-pause {
-                    Actions.pause(Data.detail.id);
-                } else if Data.detail.can-resume {
-                    Actions.resume(Data.detail.id);
+                if event.modifiers.shift {
+                    root.move(event.text == Key.UpArrow ? -1 : 1);
+                } else {
+                    list.reveal(Actions.step(event.text == Key.UpArrow ? -1 : 1));
                 }
                 return accept;
             }
-            return reject;
+            if event.text == Key.Home || event.text == Key.End {
+                list.reveal(Actions.step(event.text == Key.Home ? -1000000 : 1000000));
+                return accept;
+            }
+            if event.text == Key.Escape {
+                list.clear-filter();
+                return accept;
+            }
+            if event.text == Key.Delete {
+                root.letter("d");
+                return accept;
+            }
+            if event.text == " " {
+                root.letter(Data.can.pause ? "p" : "r");
+                return accept;
+            }
+            return root.letter(event.text) ? accept : reject;
         }
 
         VerticalLayout {
@@ -101,54 +212,77 @@ export component MainWindow inherits Window {
                     colorize-icon: true;
                     primary: true;
                     enabled: Data.connected;
-                    clicked => { root.open = Open.add; }
+                    clicked => { root.open-sheet(SheetKind.add); }
                 }
                 Button {
                     text: "Pause";
                     icon: @image-url("icons/pause.svg");
                     colorize-icon: true;
-                    enabled: Data.detail.can-pause;
+                    enabled: Data.can.pause;
                     clicked => { Actions.pause(Data.detail.id); }
                 }
                 Button {
                     text: "Resume";
                     icon: @image-url("icons/resume.svg");
                     colorize-icon: true;
-                    enabled: Data.detail.can-resume;
+                    enabled: Data.can.resume;
                     clicked => { Actions.resume(Data.detail.id); }
                 }
-                if Data.detail.can-restart: Button {
+                if Data.can.restart: Button {
                     text: "Start over";
                     icon: @image-url("icons/restart.svg");
                     colorize-icon: true;
-                    clicked => { Actions.restart(Data.detail.id); }
+                    clicked => {
+                        // It goes away: the keyboard stays with the list.
+                        keys.focus();
+                        Actions.restart(Data.detail.id);
+                    }
                 }
                 Button {
                     text: "Remove";
                     icon: @image-url("icons/remove.svg");
                     colorize-icon: true;
-                    enabled: Data.detail.id != "" && Data.connected;
-                    clicked => { root.show-remove(); }
+                    enabled: Data.can.remove;
+                    clicked => { root.open-sheet(SheetKind.remove); }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                Button { text: "About"; clicked => { root.open = Open.about; } }
+                Button { text: "Settings"; clicked => { root.open-sheet(SheetKind.settings); } }
             }
             Separator { height: 1px; }
             if Data.banner != "": Notice {
                 tone: Tone.warn;
                 text: Data.banner;
                 action: Data.can-restart-daemon ? "Restart puppy" : "";
-                clicked => { Actions.restart-daemon(); }
+                clicked => {
+                    keys.focus();
+                    Actions.restart-daemon();
+                }
             }
             if Data.error != "": Notice {
                 tone: Tone.bad;
                 text: Data.error;
                 action: "Dismiss";
-                clicked => { Data.error = ""; }
+                clicked => {
+                    keys.focus();
+                    Data.error = "";
+                }
+            }
+            if Data.info != "": Notice {
+                tone: Tone.good;
+                text: Data.info;
+                action: "Dismiss";
+                clicked => {
+                    keys.focus();
+                    Data.info = "";
+                }
             }
             HorizontalLayout {
                 vertical-stretch: 1;
-                list := DownloadList { horizontal-stretch: 1; }
+                list := DownloadList {
+                    horizontal-stretch: 1;
+                    open-sheet(kind) => { root.open-sheet(kind); }
+                    done => { keys.focus(); }
+                }
                 Separator { width: 1px; }
                 DetailPane { width: 320px; }
             }
@@ -165,12 +299,33 @@ export component MainWindow inherits Window {
         }
     }
 
-    if root.open == Open.add: AddSheet { close => { root.close-sheet(); } }
-    if root.open == Open.remove: RemoveSheet {
-        id: root.remove-id;
-        name: root.remove-name;
+    if Data.sheet == SheetKind.add: AddSheet {
+        paste: root.paste;
         close => { root.close-sheet(); }
     }
+    if Data.sheet == SheetKind.import: ImportSheet { close => { root.close-sheet(); } }
+    if Data.sheet == SheetKind.remove: RemoveSheet {
+        id: root.about-id;
+        name: root.about-name;
+        close => { root.close-sheet(); }
+    }
+    if Data.sheet == SheetKind.limit: LimitSheet {
+        id: root.about-id;
+        name: root.about-name;
+        initial: Data.detail.limit-input;
+        close => { root.close-sheet(); }
+    }
+    if Data.sheet == SheetKind.seed: SeedSheet {
+        id: root.about-id;
+        name: root.about-name;
+        initial-ratio: Data.detail.seed-ratio;
+        initial-time: Data.detail.seed-time;
+        ratio-default: Data.detail.seed-ratio-default;
+        time-default: Data.detail.seed-time-default;
+        close => { root.close-sheet(); }
+    }
+    if Data.sheet == SheetKind.settings: SettingsSheet { close => { root.close-sheet(); } }
+    if Data.sheet == SheetKind.keys: KeysSheet { close => { root.close-sheet(); } }
+    if Data.sheet == SheetKind.about: AboutSheet { close => { root.close-sheet(); } }
     if root.picking: PickerSheet { close => { Actions.pick-close(); } }
-    if root.open == Open.about: AboutSheet { close => { root.close-sheet(); } }
 }

@@ -3,6 +3,9 @@ import { Palette } from "std-widgets.slint";
 /// What a state looks like: the color of its bar and label.
 export enum Tone { muted, busy, good, warn, bad }
 
+/// What is open over the window (the file picker comes and goes by itself).
+export enum SheetKind { none, add, import, remove, limit, seed, settings, keys, about }
+
 /// One download in the list.
 export struct Row {
     id: string,
@@ -32,6 +35,28 @@ export struct PickRow {
     check: Check,
 }
 
+/// What the selected download allows now. Apart from `Detail`, which changes with every bit
+/// of progress: Slint rebuilds a menu when anything it reads changes, and a click on one
+/// that is open is then lost.
+export struct Can {
+    /// There is one, so its folder can be shown.
+    any: bool,
+    pause: bool,
+    resume: bool,
+    restart: bool,
+    remove: bool,
+    limit: bool,
+    seed: bool,
+    move-up: bool,
+    move-down: bool,
+    /// Finished, so the file itself can be opened.
+    open: bool,
+    /// A torrent, so its files can be listed.
+    files: bool,
+    /// A torrent waiting for a file choice.
+    choose: bool,
+}
+
 /// The selected download.
 export struct Detail {
     id: string,
@@ -44,23 +69,61 @@ export struct Detail {
     problem: string,
     /// The speed now and the peak.
     speed: string,
-    can-pause: bool,
-    can-resume: bool,
-    can-restart: bool,
-    /// Finished, so the file itself can be opened.
-    can-open: bool,
-    /// A torrent waiting for a file choice.
-    choosing: bool,
+    /// What the limit and seeding sheets start with, and what empty seeding fields mean.
+    limit-input: string,
+    seed-ratio: string,
+    seed-time: string,
+    seed-ratio-default: string,
+    seed-time-default: string,
+}
+
+/// A browser that can hand its downloads to puppy.
+export struct BrowserRow {
+    id: string,
+    name: string,
+    status: string,
+    tone: Tone,
+    /// It is installed here.
+    found: bool,
+    registered: bool,
+}
+
+/// What the add and import sheets hold, so that the host can fill in chosen files.
+export global Adding {
+    in-out property <string> sources;
+    in-out property <string> list;
+    in-out property <string> dir;
+    in-out property <string> limit;
+    in-out property <bool> paused;
+    in-out property <string> name;
+    in-out property <string> checksum;
+    in-out property <string> mirrors;
+    in-out property <string> headers;
+    in-out property <string> cookie;
+    in-out property <string> referer;
+    /// 0: recognize them, 1: every source is one, 2: download them as files.
+    in-out property <int> metalink;
+    in-out property <string> files;
+    in-out property <string> seed-ratio;
+    in-out property <string> seed-time;
+    in-out property <bool> more;
+    in property <bool> busy;
+    in-out property <string> problem;
 }
 
 /// State the host pushes in.
 export global Data {
     in property <[Row]> rows;
     in property <Detail> detail;
+    in property <Can> can;
     in property <[Field]> fields;
     in property <[Cell]> cells;
     /// Download speeds, oldest first, as fractions of the peak.
     in property <[float]> speeds;
+    in-out property <SheetKind> sheet;
+    /// There are downloads, but the filter shows none.
+    in property <bool> filtered-out;
+    in property <bool> any-downloads;
     in property <string> summary;
     in property <string> down;
     in property <string> up;
@@ -73,6 +136,8 @@ export global Data {
     in property <bool> can-restart-daemon;
     /// The torrent file picker, while it is up.
     in property <bool> picker-open;
+    /// Only shows a torrent's files: nothing to choose (any more).
+    in property <bool> picker-viewing;
     in property <string> picker-name;
     in property <[PickRow]> picks;
     in property <int> picker-cursor;
@@ -83,6 +148,24 @@ export global Data {
     in property <bool> picker-busy;
     /// The last failed command; empty when dismissed.
     in-out property <string> error;
+    /// Something worth knowing that is not an error.
+    in-out property <string> info;
+    /// The queue settings; limits as they are typed.
+    in property <int> max-active;
+    in property <string> global-down;
+    in property <string> global-up;
+    in property <[BrowserRow]> browsers;
+    in property <string> browsers-problem;
+    /// The outcome of looking at a server's key.
+    in-out property <string> key-text;
+    in property <Tone> key-tone;
+    in property <bool> key-busy;
+    /// The key shown may be trusted now.
+    in property <bool> key-ask;
+    /// The version that can be installed; empty: none.
+    in property <string> update-ready;
+    in property <string> update-text;
+    in property <bool> update-busy;
 }
 
 /// What the user asks for.
@@ -94,9 +177,20 @@ export global Actions {
     callback resume(id: string);
     callback restart(id: string);
     callback remove(id: string, delete-files: bool);
+    /// For every download it applies to: "pause", "resume" or "restart".
+    callback all(what: string);
+    /// In the queue: -2 to the front, -1 up, 1 down, 2 to the end.
+    callback move(id: string, by: int);
+    /// These return what is wrong with the input, or "".
+    callback set-limit(id: string, limit: string) -> string;
+    callback set-seed(id: string, ratio: string, time: string) -> string;
+    callback set-queue(max-active: int, down: string, up: string) -> string;
+    /// Shows only downloads that match the text and the state (an index into the list's).
+    callback filter(text: string, state: int);
+    /// Empty: the download folder.
     callback show-folder(id: string);
     callback open-file(id: string);
-    /// Opens the file picker of a torrent that waits for a choice.
+    /// Lists a torrent's files, to choose from if it waits for that.
     callback choose-files(id: string);
     callback pick-toggle(row: int);
     callback pick-fold(row: int, fold: bool);
@@ -108,14 +202,31 @@ export global Actions {
     callback pick-submit();
     callback pick-close();
     callback restart-daemon();
-    /// Returns what is wrong with the form, or "" once the download is on its way.
-    callback add(source: string, dir: string, checksum: string, paused: bool) -> string;
+    /// Stops the daemon, and with it every download, then quits.
+    callback stop-daemon();
+    callback quit();
+    /// Submits `Adding`; its sheet closes once something was added.
+    callback add();
+    callback import();
+    /// Empties `Adding`.
+    callback clear-adding();
+    callback browse-folder();
+    callback browse-sources();
+    callback browse-list();
+    callback load-browsers();
+    callback register-browser(id: string, on: bool);
+    callback fetch-key(server: string);
+    callback trust-key();
+    callback forget-key();
+    callback check-update();
+    callback install-update();
 }
 
 export global Theme {
     /// Follows the system unless the host sets it.
     in-out property <ColorScheme> scheme <=> Palette.color-scheme;
     out property <bool> is-dark: root.scheme == ColorScheme.dark;
+    out property <color> text: Palette.foreground;
     out property <color> dim: Palette.foreground.mix(Palette.background, 62%);
     out property <color> track: Palette.foreground.with-alpha(12%);
     out property <color> line: Palette.foreground.with-alpha(14%);

@@ -2,14 +2,19 @@
 
 use std::collections::VecDeque;
 
-use puppy_core::types::EngineDetail;
-use puppy_proto::{DownloadSnapshot, EngineKindTag, Totals, WireAttention, WireState};
+use puppy_core::sftp::hostkey::Verdict;
+use puppy_core::types::{EngineDetail, MirrorState, MirrorView};
+use puppy_proto::{
+    DownloadSnapshot, EngineKindTag, Totals, UpdateStatus, Verification, WireAttention, WireState,
+};
+use puppy_tui::app::forms::{SeedForm, ratio_text};
 use puppy_tui::app::picker::Check as Checked;
 use puppy_tui::app::{Action, App, Picker};
-use puppy_tui::format::{self, bytes, display_safe, speed};
+use puppy_tui::format::{self, bytes, display_safe, rate_input, speed};
 use slint::SharedString;
 
-use crate::{Cell, Check, Detail, Field, PickRow, Row, Tone};
+use crate::cli::{Browser, BrowserHost};
+use crate::{BrowserRow, Can, Cell, Check, Detail, Field, PickRow, Row, Tone};
 
 /// Cells a torrent's piece map is drawn with.
 const PIECE_CELLS: u32 = 96;
@@ -128,6 +133,12 @@ pub fn safe(s: &str) -> SharedString {
     display_safe(s).as_ref().into()
 }
 
+/// [`safe`], but keeps line breaks.
+pub fn safe_lines(s: &str) -> SharedString {
+    let lines: Vec<_> = s.lines().map(display_safe).collect();
+    lines.join("\n").into()
+}
+
 pub fn row(d: &DownloadSnapshot, now_unix: u64) -> Row {
     let (ratio, percent) = progress(d);
     Row {
@@ -140,9 +151,9 @@ pub fn row(d: &DownloadSnapshot, now_unix: u64) -> Row {
     }
 }
 
-/// `rules`: any [`App`]; only its [`App::can`] is used, so both clients allow the same.
-pub fn detail(d: &DownloadSnapshot, peak_bps: u64, rules: &App) -> Detail {
+pub fn detail(d: &DownloadSnapshot, peak_bps: u64) -> Detail {
     let (ratio, percent) = progress(d);
+    let seed = SeedForm::new(d);
     Detail {
         id: d.id.to_string().into(),
         name: safe(&d.name),
@@ -152,12 +163,32 @@ pub fn detail(d: &DownloadSnapshot, peak_bps: u64, rules: &App) -> Detail {
         progress: ratio.unwrap_or(-1.0) as f32,
         problem: safe(&problem(&d.state).or(d.note.clone()).unwrap_or_default()),
         speed: format!("{} · peak {}", speed(d.down_bps), speed(peak_bps)).into(),
-        can_pause: rules.can(Action::Pause, d),
-        can_resume: rules.can(Action::Resume, d),
-        can_restart: rules.can(Action::Restart, d),
-        can_open: d.path.is_some()
+        limit_input: d.limit.map(rate_input).unwrap_or_default().into(),
+        seed_ratio: seed.ratio.value.into(),
+        seed_time: seed.time.value.into(),
+        seed_ratio_default: seed.ratio_default.into(),
+        seed_time_default: seed.time_default.into(),
+    }
+}
+
+/// `rules`: holds all the downloads; what each allows is up to [`App::can`], so both
+/// clients allow the same. Without a connection only local things are possible.
+pub fn can(d: &DownloadSnapshot, rules: &App, connected: bool) -> Can {
+    let can = |action| connected && rules.can(action, d);
+    Can {
+        any: true,
+        pause: can(Action::Pause),
+        resume: can(Action::Resume),
+        restart: can(Action::Restart),
+        remove: can(Action::Delete),
+        limit: can(Action::Limit),
+        seed: can(Action::Seed),
+        move_up: can(Action::MoveUp),
+        move_down: can(Action::MoveDown),
+        open: d.path.is_some()
             && matches!(d.state, WireState::Completed | WireState::Seeding { .. }),
-        choosing: rules.can(Action::ChooseFiles, d),
+        files: connected && d.kind == EngineKindTag::Torrent,
+        choose: can(Action::ChooseFiles),
     }
 }
 
@@ -167,31 +198,80 @@ pub fn fields(d: &DownloadSnapshot, engine: Option<&EngineDetail>) -> Vec<Field>
     let mut push = |label: &str, value: String| {
         out.push(Field {
             label: label.into(),
-            value: safe(&value),
+            value: safe_lines(&value),
         });
     };
+    let time = |secs| format::eta(Some(secs));
     push("Size", size(d));
+    if let Some(at) = d.queue_position {
+        push("In the queue", format!("number {}", at + 1));
+    }
     if d.state == WireState::Active {
         push("Time left", format::eta(d.eta_secs));
         if let Some(n) = d.connections {
             push("Connections", n.to_string());
         }
     }
-    if let Some(EngineDetail::Torrent {
-        peers,
-        seeds,
+    if let WireState::Seeding {
+        uploaded,
         ratio,
-        ..
-    }) = engine
+        seeded_secs,
+        ratio_target,
+        time_target_secs,
+    } = &d.state
     {
-        push("Peers", format!("{peers} ({seeds} seeds)"));
-        push("Ratio", format!("{ratio:.2}"));
+        push("Uploaded", bytes(*uploaded));
+        push(
+            "Seeding ratio",
+            match ratio_target {
+                Some(t) => format!("{ratio:.2}, stops at {}", ratio_text(*t)),
+                None => format!("{ratio:.2}, no limit"),
+            },
+        );
+        push(
+            "Seeding for",
+            match time_target_secs {
+                Some(t) => format!("{}, stops at {}", time(*seeded_secs), time(*t)),
+                None => format!("{}, no limit", time(*seeded_secs)),
+            },
+        );
+    }
+    match engine {
+        Some(EngineDetail::Torrent {
+            piece_count,
+            have,
+            peers,
+            seeds,
+            leechers,
+            ratio,
+        }) => {
+            let got: u32 = have.iter().map(|b| b.count_ones()).sum();
+            push("Pieces", format!("{got} of {piece_count}"));
+            push(
+                "Peers",
+                format!("{peers} ({seeds} seeds, {leechers} leechers)"),
+            );
+            if !matches!(d.state, WireState::Seeding { .. }) {
+                push("Upload ratio", format!("{ratio:.2}"));
+            }
+        }
+        Some(EngineDetail::Http { resumable, .. }) => push(
+            "Can be resumed",
+            if *resumable { "yes" } else { "no" }.into(),
+        ),
+        _ => {}
     }
     if let Some(limit) = d.limit {
         push("Speed limit", speed(limit));
     }
-    if let Some(c) = &d.checksum {
-        push("Checksum", format!("{}={}", c.algo.name(), c.hex));
+    if let (Some(c), Some(v)) = (&d.checksum, d.verification()) {
+        let v = match v {
+            Verification::Verified => "matches",
+            Verification::Verifying => "being checked",
+            Verification::Mismatch => "does not match",
+            Verification::Pending => "not checked yet",
+        };
+        push("Checksum", format!("{}={}\n{v}", c.algo.name(), c.hex));
     }
     if let Some(p) = &d.path {
         push("Saved to", p.display().to_string());
@@ -204,10 +284,166 @@ pub fn fields(d: &DownloadSnapshot, engine: Option<&EngineDetail>) -> Vec<Field>
         },
         d.source.clone(),
     );
-    if !d.mirrors.is_empty() {
-        push("Mirrors", d.mirrors.join("\n"));
+    match engine {
+        // How each is used, while it runs.
+        Some(EngineDetail::Http { mirrors, .. }) if !mirrors.is_empty() => {
+            let all: Vec<_> = mirrors.iter().map(mirror).collect();
+            push("Mirrors", all.join("\n"));
+        }
+        _ if !d.mirrors.is_empty() => push("Mirrors", d.mirrors.join("\n")),
+        _ => {}
     }
+    push("Number", d.id.to_string());
     out
+}
+
+/// A mirror's address and how it is used.
+fn mirror(m: &MirrorView) -> String {
+    let how = match &m.state {
+        MirrorState::InUse if m.connections > 0 => {
+            format!("in use, {} connections, {}", m.connections, speed(m.bps))
+        }
+        MirrorState::InUse => "in use".into(),
+        MirrorState::Benched {
+            reason,
+            retry_in_secs,
+        } => format!("retried in {retry_in_secs} s: {reason}"),
+        MirrorState::Dropped { reason } => format!("not used: {reason}"),
+        MirrorState::Unknown => "unknown state".into(),
+    };
+    let got = match m.done_bytes {
+        0 => String::new(),
+        n => format!(", {} from it", bytes(n)),
+    };
+    format!("{} ({how}{got})", m.url)
+}
+
+/// Whether the list's state filter lets `state` through; `only` is an index into its
+/// choices (`ui/list.slint`).
+pub fn in_state(state: &WireState, only: i32) -> bool {
+    let is_retry = matches!(
+        state,
+        WireState::Failed {
+            transient: true,
+            ..
+        }
+    );
+    match only {
+        1 => matches!(
+            state,
+            WireState::Active | WireState::Starting | WireState::Verifying
+        ),
+        2 => *state == WireState::Queued,
+        3 => *state == WireState::Paused,
+        // Also while it seeds: the download itself is done.
+        4 => matches!(state, WireState::Completed | WireState::Seeding { .. }),
+        5 => matches!(state, WireState::Seeding { .. }),
+        6 => matches!(state, WireState::Failed { .. }) && !is_retry,
+        7 => is_retry,
+        8 => *state == WireState::ChoosingFiles,
+        9 => matches!(state, WireState::NeedsAttention { .. }),
+        _ => true,
+    }
+}
+
+pub fn browser(b: &Browser) -> BrowserRow {
+    let name = match b.browser.as_str() {
+        "edge" => "Edge".into(),
+        n => n[..1].to_uppercase() + &n[1..],
+    };
+    let (status, tone) = match &b.host {
+        BrowserHost::Ok => ("connected".into(), Tone::Good),
+        BrowserHost::Missing if b.found => ("not connected".into(), Tone::Muted),
+        BrowserHost::Missing => ("not found on this computer".into(), Tone::Muted),
+        BrowserHost::StalePath { found } => (
+            format!("connected to another puppy: {}", found.display()),
+            Tone::Warn,
+        ),
+        BrowserHost::WrongOrigin => ("connected to another extension".into(), Tone::Warn),
+        BrowserHost::Unreadable { error } => (error.clone(), Tone::Warn),
+    };
+    BrowserRow {
+        id: b.browser.as_str().into(),
+        name: name.into(),
+        status: safe(&status),
+        tone,
+        found: b.found,
+        registered: b.host != BrowserHost::Missing,
+    }
+}
+
+/// What to say about the key a server presented, how alarming it is, and whether it may
+/// be trusted from here. Never one that contradicts a key already known.
+pub fn host_key(server: &str, key: &str, verdict: &Verdict) -> (String, Tone, bool) {
+    match verdict {
+        Verdict::Trusted => (
+            format!("{server} is already trusted.\n{key}"),
+            Tone::Good,
+            false,
+        ),
+        Verdict::Unknown { other_types: false } => (
+            format!("{server} presents this key:\n{key}"),
+            Tone::Muted,
+            true,
+        ),
+        Verdict::Unknown { other_types: true } => (
+            format!(
+                "{server} is known with another type of key, but now presents only this \
+                 one:\n{key}\nThis can be an attack. Trust it only if the administrator \
+                 confirms the change."
+            ),
+            Tone::Bad,
+            true,
+        ),
+        Verdict::Changed { file, line } => (
+            format!(
+                "The key of {server} has changed. It now presents:\n{key}\nSomeone may be \
+                 intercepting the connection, or the server got a new key. If the change is \
+                 expected, remove the old key first: {}, line {line}.",
+                file.display()
+            ),
+            Tone::Bad,
+            false,
+        ),
+        Verdict::Revoked { file, line } => (
+            format!(
+                "The key of {server} is marked as revoked: {}, line {line}.\n{key}",
+                file.display()
+            ),
+            Tone::Bad,
+            false,
+        ),
+    }
+}
+
+/// Where updating stands, and the version that can be installed from here.
+pub fn update(status: &UpdateStatus) -> (String, Option<&str>) {
+    match status {
+        UpdateStatus::NotChecked | UpdateStatus::Unknown => (String::new(), None),
+        UpdateStatus::UpToDate => ("puppy is up to date.".into(), None),
+        UpdateStatus::Available {
+            version,
+            can_install: true,
+            ..
+        } => (
+            format!("puppy {version} is available: see Help, About and updates."),
+            Some(version),
+        ),
+        UpdateStatus::Available {
+            version, reason, ..
+        } => (
+            format!(
+                "puppy {version} is available, but it can't be installed from here: {}",
+                reason
+                    .as_deref()
+                    .unwrap_or("this is not one of puppy's own builds")
+            ),
+            None,
+        ),
+        UpdateStatus::Installing { version } => (format!("Installing puppy {version}…"), None),
+        UpdateStatus::Installed { version } => (format!("puppy was updated to {version}."), None),
+        UpdateStatus::Failed { error, .. } => (format!("Updating failed: {error}"), None),
+    }
 }
 
 /// The map of what is downloaded: a cell per segment, or a torrent's pieces in
@@ -397,17 +633,87 @@ mod tests {
     }
 
     #[test]
-    fn detail_offers_what_the_state_allows() {
-        let d = detail(&snap(WireState::Active), 0, &rules());
-        assert!(d.can_pause && !d.can_resume && !d.can_restart && !d.can_open);
-        let d = detail(&snap(WireState::Completed), 0, &rules());
-        assert!(!d.can_pause && !d.can_resume && d.can_open);
+    fn a_download_allows_what_its_state_does() {
         let failed = WireState::Failed {
             reason: "x".into(),
             transient: false,
         };
-        let d = detail(&snap(failed), 0, &rules());
-        assert!(d.can_resume && d.can_restart && d.problem == "x");
+        let of = |s: &WireState| can(&snap(s.clone()), &rules(), true);
+        let c = of(&WireState::Active);
+        assert!(c.pause && !c.resume && !c.restart && !c.open && c.limit && !c.seed && !c.files);
+        let c = of(&WireState::Completed);
+        assert!(!c.pause && !c.resume && c.open && !c.limit);
+        let c = of(&failed);
+        assert!(c.resume && c.restart && c.remove);
+        assert_eq!(detail(&snap(failed.clone()), 0).problem, "x");
+
+        let offline = can(&snap(WireState::Completed), &rules(), false);
+        let local = Can {
+            any: true,
+            open: true,
+            ..Can::default()
+        };
+        assert_eq!(offline, local, "only what needs no daemon");
+    }
+
+    #[test]
+    fn every_state_is_in_the_filter_once() {
+        let failed = |transient| WireState::Failed {
+            reason: "x".into(),
+            transient,
+        };
+        let seeding = WireState::Seeding {
+            uploaded: 0,
+            ratio: 0.0,
+            seeded_secs: 0,
+            ratio_target: None,
+            time_target_secs: None,
+        };
+        for (state, want) in [
+            (WireState::Active, vec![1]),
+            (WireState::Starting, vec![1]),
+            (WireState::Verifying, vec![1]),
+            (WireState::Queued, vec![2]),
+            (WireState::Paused, vec![3]),
+            (WireState::Completed, vec![4]),
+            (seeding, vec![4, 5]),
+            (failed(false), vec![6]),
+            (failed(true), vec![7]),
+            (WireState::ChoosingFiles, vec![8]),
+            (
+                WireState::NeedsAttention {
+                    reason: WireAttention::NotResumable,
+                },
+                vec![9],
+            ),
+        ] {
+            let got: Vec<i32> = (1..10).filter(|&n| in_state(&state, n)).collect();
+            assert_eq!(got, want, "{state:?}");
+            assert!(in_state(&state, 0));
+        }
+    }
+
+    #[test]
+    fn only_a_new_server_key_can_be_trusted() {
+        let (file, line) = (std::path::PathBuf::from("known_hosts"), 3);
+        for (verdict, tone, ask) in [
+            (Verdict::Trusted, Tone::Good, false),
+            (Verdict::Unknown { other_types: false }, Tone::Muted, true),
+            (Verdict::Unknown { other_types: true }, Tone::Bad, true),
+            (
+                Verdict::Changed {
+                    file: file.clone(),
+                    line,
+                },
+                Tone::Bad,
+                false,
+            ),
+            (Verdict::Revoked { file, line }, Tone::Bad, false),
+        ] {
+            let (text, t, a) = host_key("h", "SHA256:x", &verdict);
+            assert_eq!((t, a), (tone, ask), "{verdict:?}");
+            assert!(text.contains("SHA256:x"), "{text}");
+        }
     }
 
     #[test]

@@ -91,7 +91,7 @@ export component DetailPane inherits Rectangle {
                 wrap: word-wrap;
             }
 
-            if Data.detail.choosing: Button {
+            if Data.can.choose: Button {
                 text: "Choose files…";
                 primary: true;
                 clicked => { Actions.choose-files(Data.detail.id); }
@@ -100,7 +100,7 @@ export component DetailPane inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 alignment: start;
-                if Data.detail.can-open: Button {
+                if Data.can.open: Button {
                     text: "Open file";
                     clicked => { Actions.open-file(Data.detail.id); }
                 }

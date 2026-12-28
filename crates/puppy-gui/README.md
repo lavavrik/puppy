@@ -23,26 +23,39 @@ To try it without touching your own queue, set `PUPPY_HOME` to an empty folder.
 
 ## What works
 
-- The live list, with progress, speed, time left and errors.
-- Adding anything the dashboard's form takes, with a folder and a checksum.
-- Pause, resume, start over, remove (optionally with the files), open, show in folder.
-- Details: speed graph, segment or piece map, connections, path, source.
-- Reconnecting, and restarting a daemon that speaks another protocol version.
-- Light and dark, from the system or `theme` in puppy's config.
-- Keys: Up and Down select, Space pauses or resumes, Delete removes, Ctrl+N adds.
+What the dashboard and the `puppy` command do for a person:
+
+- The live list with progress, speed, time left and errors, a filter by name, address or
+  state, and totals.
+- Adding addresses, magnet links, `.torrent` and `.meta4` files, several at once, with every
+  option of `puppy add`: folder, name, checksum, mirrors, headers, cookies, limits and the
+  rest. Lists in the `--input-file` format, too.
+- Choosing a torrent's files, and seeing which ones were chosen.
+- Pause, resume, start over (one or all), remove (optionally with the files), open, show in
+  folder, queue order, speed limits, seeding goals.
+- Settings: downloads at once, limits for everything, browser setup, SFTP server keys.
+- Checking for an update and installing it. That updates `puppy`, not this program.
+- Stopping the daemon, reconnecting, and restarting one that speaks another protocol version.
+- Light and dark, from the system, `theme` in puppy's config, or the View menu until it quits.
+- The dashboard's keys; Help, Keyboard lists them.
+
+`wait`, `watch`, `completions` and `--json` stay in the terminal: they are for scripts.
 
 ## Not yet
 
-- Picking some of a torrent's files (it can only take all of them), limits, queue order,
-  seeding, updates, a tray icon, packaging.
-- Any use on macOS or Windows.
+- A tray icon, packaging, updating itself.
+- File dialogs on Linux go through the desktop portal. Without one, "Browse…" does nothing
+  and a path has to be typed.
 - It takes the daemon connection, form parsing and formatting from `puppy-tui`, which
   brings terminal crates along. Those parts would move to a crate of their own.
 
 ## Layout
 
 - `ui/`: the window, in Slint's language. `types.slint` is all that Rust and the UI share.
-- `src/backend.rs`: a thread that talks to the daemon.
+- `src/backend.rs`: a thread that talks to the daemon and runs `puppy`.
+- `src/cli.rs`: the `puppy` runs, for what only the command does (`add` with all its options,
+  browser setup, updates), and reading their `--json` output. Addresses, headers and cookies
+  go through standard input: other users of the computer can see arguments.
 - `src/window.rs`: the window's state and what its buttons do.
 - `src/view.rs`: what is shown for a download, as pure functions.
 

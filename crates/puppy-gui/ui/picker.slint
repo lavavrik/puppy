@@ -5,6 +5,8 @@ import { Sheet } from "dialogs.slint";
 component PickRowView inherits Rectangle {
     in property <PickRow> item;
     in property <bool> current;
+    /// Without checkboxes.
+    in property <bool> viewing;
     callback toggled <=> touch.clicked;
     callback folded();
 
@@ -16,7 +18,7 @@ component PickRowView inherits Rectangle {
 
     accessible-role: checkbox;
     accessible-label: root.item.name + ", " + root.item.size;
-    accessible-checkable: true;
+    accessible-checkable: !root.viewing;
     accessible-checked: root.item.check == Check.on;
     accessible-action-default => { root.toggled(); }
 
@@ -37,7 +39,7 @@ component PickRowView inherits Rectangle {
                 TouchArea { clicked => { root.folded(); } }
             }
         }
-        Rectangle {
+        if !root.viewing: Rectangle {
             width: 16px;
             Rectangle {
                 width: 16px;
@@ -76,9 +78,14 @@ component PickRowView inherits Rectangle {
 
 /// Which files of a torrent to download.
 export component PickerSheet inherits Sheet {
-    title: "Choose files";
+    title: Data.picker-viewing ? "Files" : "Choose files";
     panel-width: 620px;
     takes-focus: false;
+    problem: Data.picker-problem;
+    dismiss: Data.picker-viewing ? "Close" : "Not now";
+    action: Data.picker-viewing ? "" : "Download";
+    action-enabled: !Data.picker-busy;
+    submit => { Actions.pick-submit(); }
 
     Text { text: Data.picker-name; color: Theme.dim; overflow: elide; }
     HorizontalLayout {
@@ -92,8 +99,8 @@ export component PickerSheet inherits Sheet {
             accepted => { list.focus(); }
         }
         // With a filter, these act on the files it shows.
-        Button { text: "All"; clicked => { Actions.pick-all(true); } }
-        Button { text: "None"; clicked => { Actions.pick-all(false); } }
+        if !Data.picker-viewing: Button { text: "All"; clicked => { Actions.pick-all(true); } }
+        if !Data.picker-viewing: Button { text: "None"; clicked => { Actions.pick-all(false); } }
     }
     Rectangle {
         // What the window leaves once the rest of the sheet has its room.
@@ -140,6 +147,7 @@ export component PickerSheet inherits Sheet {
             view := ListView {
                 for pick[i] in Data.picks: PickRowView {
                     item: pick;
+                    viewing: Data.picker-viewing;
                     current: list.has-focus && i == Data.picker-cursor;
                     toggled => {
                         list.focus();
@@ -155,25 +163,9 @@ export component PickerSheet inherits Sheet {
         if Data.picks.length == 0: Text { text: "No file matches"; color: Theme.dim; }
     }
     Text { text: Data.picker-summary; }
-    CheckBox {
+    if !Data.picker-viewing: CheckBox {
         text: "Download one at a time, in this order";
         checked: Data.picker-ordered;
         toggled => { Actions.pick-ordered(self.checked); }
-    }
-    if Data.picker-problem != "": Text {
-        text: Data.picker-problem;
-        color: Theme.tone(Tone.bad);
-        wrap: word-wrap;
-    }
-    HorizontalLayout {
-        spacing: 8px;
-        alignment: end;
-        Button { text: "Not now"; clicked => { root.close(); } }
-        Button {
-            text: "Download";
-            primary: true;
-            enabled: !Data.picker-busy;
-            clicked => { Actions.pick-submit(); }
-        }
     }
 }

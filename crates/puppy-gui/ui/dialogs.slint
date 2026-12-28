@@ -1,13 +1,25 @@
-import { Button, LineEdit, CheckBox, AboutSlint, Palette } from "std-widgets.slint";
-import { Tone, Data, Actions, Theme } from "types.slint";
+import { Button, LineEdit, TextEdit, CheckBox, ComboBox, ScrollView, AboutSlint, Palette } from "std-widgets.slint";
+import { Tone, Data, Actions, Theme, Adding } from "types.slint";
 
-/// A panel over the dimmed window. Escape closes it.
+export component Problem inherits Text {
+    color: Theme.tone(Tone.bad);
+    wrap: word-wrap;
+}
+
+/// A panel over the dimmed window: a title, content that scrolls when the window is too
+/// low for it, then what is wrong and the buttons, always in view. Escape closes it.
 export component Sheet inherits Rectangle {
     in property <string> title;
     in property <length> panel-width: 480px;
     /// Off for a sheet that focuses a field of its own.
     in property <bool> takes-focus: true;
+    in property <string> problem;
+    in property <string> dismiss: "Cancel";
+    /// The main button; none when empty.
+    in property <string> action;
+    in property <bool> action-enabled: true;
     callback close();
+    callback submit();
     background: #00000080;
 
     // Swallows clicks meant for the window below.
@@ -23,12 +35,17 @@ export component Sheet inherits Rectangle {
             if event.text == Key.Escape {
                 root.close();
             }
+            // Tab moves through the sheet, but backwards not out of it; `last` is the other end.
+            if (event.text == Key.Tab && !event.modifiers.shift)
+                || ((event.text == Key.Tab || event.text == Key.Backtab) && !self.has-focus) {
+                return reject;
+            }
             return accept;
         }
 
         Rectangle {
             width: min(root.panel-width, root.width - 32px);
-            height: content.preferred-height;
+            height: min(panel.preferred-height, root.height - 24px);
             background: Palette.background;
             border-radius: 10px;
             border-width: 1px;
@@ -36,64 +53,322 @@ export component Sheet inherits Rectangle {
             drop-shadow-blur: 24px;
             drop-shadow-color: #00000060;
 
-            content := VerticalLayout {
+            panel := VerticalLayout {
                 // Keeps the sheet's size out of the window's: a sheet may depend on that.
                 y: 0;
-                padding: 20px;
+                padding-top: 20px;
+                padding-bottom: 20px;
                 spacing: 12px;
-                Text {
-                    text: root.title;
-                    font-size: 18px;
-                    font-weight: 700;
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    Text {
+                        text: root.title;
+                        font-size: 18px;
+                        font-weight: 700;
+                    }
                 }
-                @children
+                ScrollView {
+                    preferred-height: content.preferred-height;
+                    min-height: 0;
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: content.preferred-height;
+                    content := VerticalLayout {
+                        width: parent.width;
+                        height: self.preferred-height;
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        spacing: 12px;
+                        @children
+                    }
+                }
+                if root.problem != "": HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    Problem { text: root.problem; }
+                }
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: 8px;
+                    alignment: end;
+                    Button { text: root.dismiss; clicked => { root.close(); } }
+                    if root.action != "": Button {
+                        text: root.action;
+                        primary: true;
+                        enabled: root.action-enabled;
+                        clicked => { root.submit(); }
+                    }
+                }
+            }
+        }
+
+        // Behind the last button: Tab starts over instead of reaching the window below.
+        last := FocusScope {
+            width: 0;
+            height: 0;
+            focus-gained(reason) => {
+                if reason == FocusReason.tab-navigation {
+                    keys.focus();
+                }
             }
         }
     }
 }
 
-export component AddSheet inherits Sheet {
-    title: "Add download";
-    takes-focus: false;
-    property <string> problem;
+export component Labeled inherits VerticalLayout {
+    in property <string> label;
+    spacing: 4px;
+    horizontal-stretch: 1;
+    alignment: start;
+    // Columns next to each other get the same width.
+    preferred-width: 0;
+    Text { text: root.label; overflow: elide; }
+    @children
+}
 
-    function submit() {
-        root.problem = Actions.add(source.text, dir.text, checksum.text, paused.checked);
-        if root.problem == "" {
+/// "Save to", with a folder dialog.
+component FolderField inherits Labeled {
+    callback accepted <=> dir.accepted;
+    label: "Save to";
+    HorizontalLayout {
+        spacing: 8px;
+        dir := LineEdit {
+            placeholder-text: Data.download-dir;
+            text <=> Adding.dir;
+        }
+        Button { text: "Browse…"; clicked => { Actions.browse-folder(); } }
+    }
+}
+
+export component AddSheet inherits Sheet {
+    /// Start with what the clipboard holds.
+    in property <bool> paste;
+    title: "Add downloads";
+    problem: Adding.problem;
+    action: Adding.busy ? "Adding…" : "Add";
+    action-enabled: !Adding.busy;
+    submit => { Actions.add(); }
+    panel-width: 600px;
+    takes-focus: false;
+
+    Labeled {
+        label: "Addresses, one per line";
+        HorizontalLayout {
+            spacing: 8px;
+            sources := TextEdit {
+                height: 72px;
+                wrap: no-wrap;
+                placeholder-text: "Web address, magnet link, .torrent or .meta4";
+                text <=> Adding.sources;
+                init => {
+                    self.focus();
+                    if root.paste {
+                        self.paste();
+                    }
+                }
+                edited => { Adding.problem = ""; }
+                key-pressed(event) => {
+                    // Enter adds, as in the other fields; Shift+Enter is a new line.
+                    if event.text == Key.Return && !event.modifiers.shift {
+                        Actions.add();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            VerticalLayout {
+                alignment: start;
+                Button { text: "Open files…"; clicked => { Actions.browse-sources(); } }
+            }
+        }
+    }
+    FolderField { accepted => { Actions.add(); } }
+    HorizontalLayout {
+        spacing: 16px;
+        CheckBox { text: "Add paused"; checked <=> Adding.paused; }
+        CheckBox { text: "More options"; checked <=> Adding.more; }
+    }
+    if Adding.more: VerticalLayout {
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 12px;
+            Labeled {
+                label: "Save as";
+                LineEdit { placeholder-text: "The server's name"; text <=> Adding.name; accepted => { Actions.add(); } }
+            }
+            Labeled {
+                label: "Speed limit";
+                LineEdit { placeholder-text: "500k, 2M; empty: none"; text <=> Adding.limit; accepted => { Actions.add(); } }
+            }
+        }
+        Labeled {
+            label: "Checksum";
+            LineEdit { placeholder-text: "sha-256=…"; text <=> Adding.checksum; accepted => { Actions.add(); } }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Labeled {
+                label: "Mirrors, one per line";
+                TextEdit { height: 60px; min-width: 0; preferred-width: 0; wrap: no-wrap; placeholder-text: "Other addresses of this file"; text <=> Adding.mirrors; }
+            }
+            Labeled {
+                label: "Request headers, one per line";
+                TextEdit { height: 60px; min-width: 0; preferred-width: 0; wrap: no-wrap; placeholder-text: "Name: value"; text <=> Adding.headers; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Labeled {
+                label: "Cookies";
+                LineEdit { placeholder-text: "a=b; c=d"; text <=> Adding.cookie; accepted => { Actions.add(); } }
+            }
+            Labeled {
+                label: "Referrer";
+                LineEdit { placeholder-text: "https://…"; text <=> Adding.referer; accepted => { Actions.add(); } }
+            }
+        }
+        Labeled {
+            label: "Metalinks (.meta4, .metalink)";
+            ComboBox {
+                model: ["Download the files they list", "Treat every address as a metalink", "Download the metalink itself"];
+                current-index <=> Adding.metalink;
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Labeled {
+                label: "Torrent files";
+                LineEdit { placeholder-text: "Empty: ask. Or 1,3-5 or *.mkv"; text <=> Adding.files; accepted => { Actions.add(); } }
+            }
+            Labeled {
+                label: "Seed up to ratio";
+                LineEdit { placeholder-text: "default"; text <=> Adding.seed-ratio; accepted => { Actions.add(); } }
+            }
+            Labeled {
+                label: "Seed for";
+                LineEdit { placeholder-text: "default"; text <=> Adding.seed-time; accepted => { Actions.add(); } }
+            }
+        }
+    }
+}
+
+/// Adds the downloads listed in a file, as `puppy add -i` does.
+export component ImportSheet inherits Sheet {
+    title: "Add from a list";
+    problem: Adding.problem;
+    action: Adding.busy ? "Adding…" : "Add";
+    action-enabled: !Adding.busy;
+    submit => { Actions.import(); }
+    panel-width: 520px;
+    takes-focus: false;
+
+    Text {
+        text: "A text file with one address per line, each optionally followed by indented key=value options such as dir, out or checksum.";
+        color: Theme.dim;
+        wrap: word-wrap;
+    }
+    Labeled {
+        label: "List";
+        HorizontalLayout {
+            spacing: 8px;
+            LineEdit {
+                text <=> Adding.list;
+                init => { self.focus(); }
+                edited => { Adding.problem = ""; }
+                accepted => { Actions.import(); }
+            }
+            Button { text: "Browse…"; clicked => { Actions.browse-list(); } }
+        }
+    }
+    FolderField { accepted => { Actions.import(); } }
+    Labeled {
+        label: "Speed limit for each";
+        LineEdit { placeholder-text: "500k, 2M; empty: none"; text <=> Adding.limit; accepted => { Actions.import(); } }
+    }
+    CheckBox { text: "Add paused"; checked <=> Adding.paused; }
+}
+
+export component LimitSheet inherits Sheet {
+    in property <string> id;
+    in property <string> name;
+    in property <string> initial;
+    property <string> wrong;
+    problem: root.wrong;
+    title: "Speed limit";
+    panel-width: 420px;
+    takes-focus: false;
+
+    action: "Set limit";
+    submit => {
+        root.wrong = Actions.set-limit(root.id, field.text);
+        if root.wrong == "" {
             root.close();
         }
     }
 
-    Text { text: "Address"; }
-    source := LineEdit {
-        placeholder-text: "Web address, magnet link, .torrent or .meta4";
-        init => { self.focus(); }
-        edited => { root.problem = ""; }
+    Text { text: root.name; color: Theme.dim; overflow: elide; }
+    field := LineEdit {
+        placeholder-text: "500k, 2M; empty: no limit";
+        init => {
+            self.text = root.initial;
+            self.focus();
+            self.select-all();
+        }
+        edited => { root.wrong = ""; }
         accepted => { root.submit(); }
     }
-    Text { text: "Save to"; }
-    dir := LineEdit {
-        placeholder-text: Data.download-dir;
-        edited => { root.problem = ""; }
-        accepted => { root.submit(); }
+}
+
+export component SeedSheet inherits Sheet {
+    in property <string> id;
+    in property <string> name;
+    in property <string> initial-ratio;
+    in property <string> initial-time;
+    in property <string> ratio-default;
+    in property <string> time-default;
+    property <string> wrong;
+    problem: root.wrong;
+    title: "Seeding";
+    panel-width: 420px;
+    takes-focus: false;
+
+    action: "Save";
+    submit => {
+        root.wrong = Actions.set-seed(root.id, ratio.text, time.text);
+        if root.wrong == "" {
+            root.close();
+        }
     }
-    Text { text: "Checksum (optional)"; }
-    checksum := LineEdit {
-        placeholder-text: "sha256=…";
-        edited => { root.problem = ""; }
-        accepted => { root.submit(); }
+
+    Text { text: root.name; color: Theme.dim; overflow: elide; }
+    Labeled {
+        label: "Stop at this upload ratio";
+        ratio := LineEdit {
+            placeholder-text: root.ratio-default;
+            init => {
+                self.text = root.initial-ratio;
+                self.focus();
+                self.select-all();
+            }
+            edited => { root.wrong = ""; }
+            accepted => { root.submit(); }
+        }
     }
-    paused := CheckBox { text: "Add paused"; }
-    if root.problem != "": Text {
-        text: root.problem;
-        color: Theme.tone(Tone.bad);
+    Labeled {
+        label: "Or after seeding this long";
+        time := LineEdit {
+            placeholder-text: root.time-default;
+            init => { self.text = root.initial-time; }
+            edited => { root.wrong = ""; }
+            accepted => { root.submit(); }
+        }
+    }
+    Text {
+        text: "For example 1.5 and 2h. 0 turns that limit off; empty uses puppy's own setting.";
+        color: Theme.dim;
         wrap: word-wrap;
-    }
-    HorizontalLayout {
-        spacing: 8px;
-        alignment: end;
-        Button { text: "Cancel"; clicked => { root.close(); } }
-        Button { text: "Add"; primary: true; clicked => { root.submit(); } }
     }
 }
 
@@ -101,34 +376,68 @@ export component RemoveSheet inherits Sheet {
     in property <string> id;
     in property <string> name;
     title: "Remove download?";
+    action: delete-files.checked ? "Remove and delete files" : "Remove";
+    submit => {
+        Actions.remove(root.id, delete-files.checked);
+        root.close();
+    }
     panel-width: 420px;
 
     Text { text: root.name; wrap: word-wrap; }
     delete-files := CheckBox { text: "Also delete the downloaded files"; }
-    HorizontalLayout {
-        spacing: 8px;
-        alignment: end;
-        Button { text: "Cancel"; clicked => { root.close(); } }
-        Button {
-            text: delete-files.checked ? "Remove and delete files" : "Remove";
-            primary: true;
-            clicked => {
-                Actions.remove(root.id, delete-files.checked);
-                root.close();
-            }
-        }
-    }
 }
 
 export component AboutSheet inherits Sheet {
     title: "puppy";
-    panel-width: 360px;
+    dismiss: "Close";
+    panel-width: 380px;
 
     Text { text: Data.versions; color: Theme.dim; wrap: word-wrap; }
+    if Data.update-text != "": Text { text: Data.update-text; wrap: word-wrap; }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        Button {
+            text: Data.update-busy ? "Working…" : Data.update-ready != "" ? "Install " + Data.update-ready : "Check for updates";
+            enabled: Data.connected && !Data.update-busy;
+            clicked => {
+                if Data.update-ready != "" {
+                    Actions.install-update();
+                } else {
+                    Actions.check-update();
+                }
+            }
+        }
+    }
     // Shown for Slint's royalty-free license: keep it reachable from the main window.
     AboutSlint { height: 120px; }
-    HorizontalLayout {
-        alignment: end;
-        Button { text: "Close"; primary: true; clicked => { root.close(); } }
+}
+
+export component KeysSheet inherits Sheet {
+    title: "Keyboard";
+    dismiss: "Close";
+    panel-width: 460px;
+
+    property <[{keys: string, what: string}]> shortcuts: [
+        { keys: "Up, Down, Home, End", what: "Select a download" },
+        { keys: "a, Ctrl+N", what: "Add downloads" },
+        { keys: "Ctrl+V", what: "Add what was copied" },
+        { keys: "Space", what: "Pause or resume" },
+        { keys: "p, r", what: "Pause, resume" },
+        { keys: "Shift+R", what: "Start over" },
+        { keys: "d, Delete", what: "Remove" },
+        { keys: "l", what: "Speed limit" },
+        { keys: "s", what: "Seeding" },
+        { keys: "c", what: "A torrent's files" },
+        { keys: "Shift+Up, Shift+Down", what: "Move in the queue" },
+        { keys: "+, -", what: "More or fewer downloads at once" },
+        { keys: "o, Shift+O", what: "Show in folder, open the file" },
+        { keys: "/, Ctrl+F", what: "Filter the list" },
+        { keys: "Shift+L", what: "Settings" },
+    ];
+    for s in root.shortcuts: HorizontalLayout {
+        spacing: 12px;
+        Text { text: s.keys; width: 170px; font-weight: 600; }
+        Text { text: s.what; horizontal-stretch: 1; }
     }
 }
