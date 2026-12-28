@@ -11,7 +11,8 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use russh::keys::{Algorithm, HashAlg, PublicKey};
+pub use russh::keys::PublicKey;
+use russh::keys::{Algorithm, HashAlg};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -256,6 +257,46 @@ pub fn valid_host(host: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// Reads what a user names a server by: `host`, `host:port`, `[v6]:port`, a bare IPv6 address or an `sftp://` URL.
+pub fn parse_target(s: &str) -> Result<(String, u16), String> {
+    let s = s.trim();
+    let bad = || format!("{s}: expected HOST, HOST:PORT or [IPv6]:PORT");
+    if s.contains("://") {
+        let url = url::Url::parse(s).map_err(|e| format!("{s}: {e}"))?;
+        let host = match url.host() {
+            Some(url::Host::Ipv6(a)) => a.to_string(),
+            Some(h) => h.to_string(),
+            None => return Err(bad()),
+        };
+        return target(&host, url.port().unwrap_or(22), bad);
+    }
+    let port = |p: &str| p.parse::<u16>().ok().filter(|&p| p > 0).ok_or_else(bad);
+    let (host, port) = if let Some(rest) = s.strip_prefix('[') {
+        let (host, after) = rest.split_once(']').ok_or_else(bad)?;
+        match after {
+            "" => (host, 22),
+            p => (host, port(p.strip_prefix(':').ok_or_else(bad)?)?),
+        }
+    } else if s.matches(':').count() > 1 {
+        (s, 22)
+    } else {
+        match s.split_once(':') {
+            Some((h, p)) => (h, port(p)?),
+            None => (s, 22),
+        }
+    };
+    target(host, port, bad)
+}
+
+/// Only plain host names, IPv4 and IPv6 addresses: anything else would be written into
+/// `known_hosts` as a pattern or marker.
+fn target(host: &str, port: u16, bad: impl Fn() -> String) -> Result<(String, u16), String> {
+    if !valid_host(host) {
+        return Err(bad());
+    }
+    Ok((host.to_ascii_lowercase(), port))
+}
+
 /// Adds `host:port`'s `key` to the `known_hosts` file at `path` (created, private, with
 /// its directory if missing). `host` must be [`valid_host`].
 pub fn trust(path: &Path, host: &str, port: u16, key: &PublicKey) -> std::io::Result<()> {
@@ -290,6 +331,33 @@ pub fn trust(path: &Path, host: &str, port: u16, key: &PublicKey) -> std::io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_targets() {
+        let t = |s| parse_target(s);
+        assert_eq!(t("Example.org"), Ok(("example.org".into(), 22)));
+        assert_eq!(t("h:2222"), Ok(("h".into(), 2222)));
+        assert_eq!(t("[::1]:2222"), Ok(("::1".into(), 2222)));
+        assert_eq!(t("[::1]"), Ok(("::1".into(), 22)));
+        assert_eq!(t("::1"), Ok(("::1".into(), 22)));
+        assert_eq!(t("sftp://u@h:2200/x"), Ok(("h".into(), 2200)));
+        assert!(t("h:0").is_err());
+        assert!(t("h:x").is_err());
+        assert!(t("").is_err());
+        assert!(t("[::1]x").is_err());
+        for bad in [
+            "a,b",
+            "*.x",
+            "!x",
+            "|1|a|b",
+            "@revoked",
+            "h?",
+            "sftp://a,b/x",
+            "sftp://%2A/x",
+        ] {
+            assert!(t(bad).is_err(), "{bad}");
+        }
+    }
 
     const ED: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ";
