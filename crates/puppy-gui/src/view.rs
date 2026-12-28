@@ -4,11 +4,12 @@ use std::collections::VecDeque;
 
 use puppy_core::types::EngineDetail;
 use puppy_proto::{DownloadSnapshot, EngineKindTag, Totals, WireAttention, WireState};
-use puppy_tui::app::{Action, App};
+use puppy_tui::app::picker::Check as Checked;
+use puppy_tui::app::{Action, App, Picker};
 use puppy_tui::format::{self, bytes, display_safe, speed};
 use slint::SharedString;
 
-use crate::{Cell, Detail, Field, Row, Tone};
+use crate::{Cell, Check, Detail, Field, PickRow, Row, Tone};
 
 /// Cells a torrent's piece map is drawn with.
 const PIECE_CELLS: u32 = 96;
@@ -123,7 +124,7 @@ fn status(d: &DownloadSnapshot, now_unix: u64) -> String {
     parts.join(" · ")
 }
 
-fn safe(s: &str) -> SharedString {
+pub fn safe(s: &str) -> SharedString {
     display_safe(s).as_ref().into()
 }
 
@@ -287,10 +288,50 @@ pub fn summary(t: &Totals) -> String {
     parts.join(" · ")
 }
 
+/// The picker's visible lines.
+pub fn picks(p: &Picker) -> Vec<PickRow> {
+    let matching = p.matches();
+    // A filter shows every folder open.
+    let filtered = !p.filter.value.trim().is_empty();
+    p.rows()
+        .into_iter()
+        .map(|i| {
+            let n = &p.nodes[i];
+            PickRow {
+                name: safe(&n.name),
+                size: bytes(n.size).into(),
+                depth: n.depth as i32,
+                folder: n.is_folder(),
+                folded: !filtered && p.collapsed.contains(&i),
+                check: match p.check_with(i, &matching) {
+                    Checked::All => Check::On,
+                    Checked::Some => Check::Some,
+                    Checked::None => Check::Off,
+                },
+            }
+        })
+        .collect()
+}
+
+/// `2 of 3 files · 1.0 GiB of 1.5 GiB`.
+pub fn pick_summary(p: &Picker) -> String {
+    let (n, files, size, total) = p.totals();
+    format!("{n} of {files} files · {} of {}", bytes(size), bytes(total))
+}
+
+/// Folds or unfolds the folder at `row`; nothing if it already is, or is a file.
+pub fn fold(p: &mut Picker, row: usize, fold: bool) {
+    if let Some(node) = p.rows().get(row)
+        && p.collapsed.contains(node) != fold
+    {
+        p.toggle_fold(row);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use puppy_core::types::SegmentView;
+    use puppy_core::types::{SegmentView, TorrentFile};
     use puppy_tui::theme::{Theme, ThemeChoice};
 
     fn rules() -> App {
@@ -419,6 +460,68 @@ mod tests {
         assert_eq!(
             graph(Some(&VecDeque::from([0, 50, 100]))),
             (100, vec![0.0, 0.5, 1.0])
+        );
+    }
+
+    #[test]
+    fn picker_rows_follow_folding_filter_and_choice() {
+        let file = |index, path: &str| TorrentFile {
+            index,
+            path: path.into(),
+            size: 1024,
+        };
+        let mut p = Picker::with_files(
+            1,
+            "Show",
+            vec![
+                file(0, "Show/s1/e1.mkv"),
+                file(1, "Show/s1/e2.mkv"),
+                file(2, "Show/readme.txt"),
+            ],
+        );
+        let lines = |p: &Picker| -> Vec<(String, i32, bool, Check)> {
+            picks(p)
+                .into_iter()
+                .map(|r| (r.name.to_string(), r.depth, r.folded, r.check))
+                .collect()
+        };
+        let line = |name: &str, depth, folded, check| (name.to_string(), depth, folded, check);
+        assert_eq!(pick_summary(&p), "3 of 3 files · 3.0 KiB of 3.0 KiB");
+
+        p.toggle_row(1);
+        assert_eq!(
+            lines(&p),
+            [
+                line("s1", 0, false, Check::Some),
+                line("e1.mkv", 1, false, Check::Off),
+                line("e2.mkv", 1, false, Check::On),
+                line("readme.txt", 0, false, Check::On),
+            ]
+        );
+        assert_eq!(pick_summary(&p), "2 of 3 files · 2.0 KiB of 3.0 KiB");
+
+        fold(&mut p, 0, true);
+        fold(&mut p, 0, true);
+        assert_eq!(
+            lines(&p),
+            [
+                line("s1", 0, true, Check::Some),
+                line("readme.txt", 0, false, Check::On),
+            ],
+            "folding twice stays folded"
+        );
+        // Files do not fold.
+        fold(&mut p, 1, true);
+        assert_eq!(lines(&p).len(), 2);
+
+        // The filter looks into folded folders, and shows them open.
+        p.filter = puppy_tui::app::TextInput::with_value("E2");
+        assert_eq!(
+            lines(&p),
+            [
+                line("s1", 0, false, Check::On),
+                line("e2.mkv", 1, false, Check::On),
+            ]
         );
     }
 

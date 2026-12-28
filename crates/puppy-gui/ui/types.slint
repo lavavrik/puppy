@@ -19,6 +19,19 @@ export struct Cell { x: float, width: float, fill: float, active: bool }
 
 export struct Field { label: string, value: string }
 
+/// A file or folder's checkbox; `some`: a folder with only some files chosen.
+export enum Check { off, on, some }
+
+/// One line of the torrent file picker.
+export struct PickRow {
+    name: string,
+    size: string,
+    depth: int,
+    folder: bool,
+    folded: bool,
+    check: Check,
+}
+
 /// The selected download.
 export struct Detail {
     id: string,
@@ -58,6 +71,16 @@ export global Data {
     in property <string> banner;
     /// The daemon speaks another protocol version: offer to restart it.
     in property <bool> can-restart-daemon;
+    /// The torrent file picker, while it is up.
+    in property <bool> picker-open;
+    in property <string> picker-name;
+    in property <[PickRow]> picks;
+    in property <int> picker-cursor;
+    in property <string> picker-summary;
+    in property <string> picker-problem;
+    in property <bool> picker-ordered;
+    /// The choice was sent.
+    in property <bool> picker-busy;
     /// The last failed command; empty when dismissed.
     in-out property <string> error;
 }
@@ -73,7 +96,17 @@ export global Actions {
     callback remove(id: string, delete-files: bool);
     callback show-folder(id: string);
     callback open-file(id: string);
-    callback choose-all(id: string);
+    /// Opens the file picker of a torrent that waits for a choice.
+    callback choose-files(id: string);
+    callback pick-toggle(row: int);
+    callback pick-fold(row: int, fold: bool);
+    callback pick-all(on: bool);
+    callback pick-filter(text: string);
+    callback pick-ordered(on: bool);
+    /// Moves the picker's cursor by `n` rows and returns the new row.
+    callback pick-move(n: int) -> int;
+    callback pick-submit();
+    callback pick-close();
     callback restart-daemon();
     /// Returns what is wrong with the form, or "" once the download is on its way.
     callback add(source: string, dir: string, checksum: string, paused: bool) -> string;

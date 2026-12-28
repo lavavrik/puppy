@@ -2,6 +2,7 @@ import { Button, Palette } from "std-widgets.slint";
 import { Data, Actions, Theme, Tone } from "types.slint";
 import { DownloadList } from "list.slint";
 import { DetailPane } from "detail.slint";
+import { PickerSheet } from "picker.slint";
 import { AddSheet, RemoveSheet, AboutSheet } from "dialogs.slint";
 
 export { Data, Actions, Theme }
@@ -44,6 +45,13 @@ export component MainWindow inherits Window {
     /// The download the remove sheet is about: the selection may change under it.
     property <string> remove-id;
     property <string> remove-name;
+    /// The picker opens by itself, but never over another sheet: it waits its turn.
+    property <bool> picking: Data.picker-open && root.open == Open.none;
+    changed picking => {
+        if !root.picking {
+            keys.focus();
+        }
+    }
 
     function show-remove() {
         if Data.detail.id != "" {
@@ -163,5 +171,6 @@ export component MainWindow inherits Window {
         name: root.remove-name;
         close => { root.close-sheet(); }
     }
+    if root.picking: PickerSheet { close => { Actions.pick-close(); } }
     if root.open == Open.about: AboutSheet { close => { root.close-sheet(); } }
 }

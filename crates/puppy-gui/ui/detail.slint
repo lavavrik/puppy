@@ -91,17 +91,10 @@ export component DetailPane inherits Rectangle {
                 wrap: word-wrap;
             }
 
-            if Data.detail.choosing: VerticalLayout {
-                spacing: 8px;
-                Text {
-                    text: "This torrent has several files. To pick some of them, use the terminal dashboard for now.";
-                    wrap: word-wrap;
-                }
-                Button {
-                    text: "Download all files";
-                    primary: true;
-                    clicked => { Actions.choose-all(Data.detail.id); }
-                }
+            if Data.detail.choosing: Button {
+                text: "Choose files…";
+                primary: true;
+                clicked => { Actions.choose-files(Data.detail.id); }
             }
 
             HorizontalLayout {

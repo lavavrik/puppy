@@ -1,0 +1,179 @@
+import { Button, LineEdit, CheckBox, ListView, Palette } from "std-widgets.slint";
+import { PickRow, Check, Tone, Data, Actions, Theme } from "types.slint";
+import { Sheet } from "dialogs.slint";
+
+component PickRowView inherits Rectangle {
+    in property <PickRow> item;
+    in property <bool> current;
+    callback toggled <=> touch.clicked;
+    callback folded();
+
+    height: 28px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    border-width: root.current ? 1px : 0px;
+    border-color: Theme.tone(Tone.busy);
+    border-radius: 4px;
+
+    accessible-role: checkbox;
+    accessible-label: root.item.name + ", " + root.item.size;
+    accessible-checkable: true;
+    accessible-checked: root.item.check == Check.on;
+    accessible-action-default => { root.toggled(); }
+
+    touch := TouchArea { }
+
+    HorizontalLayout {
+        padding-left: 6px + root.item.depth * 18px;
+        padding-right: 10px;
+        spacing: 6px;
+
+        Rectangle {
+            width: 18px;
+            if root.item.folder: Image {
+                source: root.item.folded ? @image-url("icons/folded.svg") : @image-url("icons/unfolded.svg");
+                colorize: Theme.dim;
+                width: 16px;
+                height: 16px;
+                TouchArea { clicked => { root.folded(); } }
+            }
+        }
+        Rectangle {
+            width: 16px;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 3px;
+                border-width: root.item.check == Check.off ? 1px : 0px;
+                border-color: Theme.dim;
+                background: root.item.check == Check.off ? transparent : Palette.accent-background;
+                if root.item.check == Check.on: Image {
+                    source: @image-url("icons/check.svg");
+                    colorize: Palette.accent-foreground;
+                    width: 14px;
+                    height: 14px;
+                }
+                if root.item.check == Check.some: Rectangle {
+                    width: 8px;
+                    height: 2px;
+                    background: Palette.accent-foreground;
+                }
+            }
+        }
+        Text {
+            text: root.item.name;
+            font-weight: root.item.folder ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.item.size;
+            color: Theme.dim;
+            vertical-alignment: center;
+        }
+    }
+}
+
+/// Which files of a torrent to download.
+export component PickerSheet inherits Sheet {
+    title: "Choose files";
+    panel-width: 620px;
+    takes-focus: false;
+
+    Text { text: Data.picker-name; color: Theme.dim; overflow: elide; }
+    HorizontalLayout {
+        spacing: 8px;
+        LineEdit {
+            placeholder-text: "Filter by path";
+            edited(text) => {
+                Actions.pick-filter(text);
+                view.content-y = 0;
+            }
+            accepted => { list.focus(); }
+        }
+        // With a filter, these act on the files it shows.
+        Button { text: "All"; clicked => { Actions.pick-all(true); } }
+        Button { text: "None"; clicked => { Actions.pick-all(false); } }
+    }
+    Rectangle {
+        // What the window leaves once the rest of the sheet has its room.
+        height: clamp(root.height - 330px, 90px, 400px);
+        border-width: 1px;
+        border-color: list.has-focus ? Theme.tone(Tone.busy) : Theme.line;
+        border-radius: 6px;
+
+        list := FocusScope {
+            init => { self.focus(); }
+            x: 4px;
+            y: 4px;
+            width: parent.width - 8px;
+            height: parent.height - 8px;
+
+            function reveal(index: int) {
+                if index * 28px < -view.content-y {
+                    view.content-y = -index * 28px;
+                } else if (index + 1) * 28px > -view.content-y + view.visible-height {
+                    view.content-y = view.visible-height - (index + 1) * 28px;
+                }
+            }
+
+            key-pressed(event) => {
+                if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                    self.reveal(Actions.pick-move(event.text == Key.UpArrow ? -1 : 1));
+                    return accept;
+                }
+                if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                    Actions.pick-fold(Data.picker-cursor, event.text == Key.LeftArrow);
+                    return accept;
+                }
+                if event.text == " " {
+                    Actions.pick-toggle(Data.picker-cursor);
+                    return accept;
+                }
+                if event.text == Key.Return {
+                    Actions.pick-submit();
+                    return accept;
+                }
+                return reject;
+            }
+
+            view := ListView {
+                for pick[i] in Data.picks: PickRowView {
+                    item: pick;
+                    current: list.has-focus && i == Data.picker-cursor;
+                    toggled => {
+                        list.focus();
+                        Actions.pick-toggle(i);
+                    }
+                    folded => {
+                        list.focus();
+                        Actions.pick-fold(i, !pick.folded);
+                    }
+                }
+            }
+        }
+        if Data.picks.length == 0: Text { text: "No file matches"; color: Theme.dim; }
+    }
+    Text { text: Data.picker-summary; }
+    CheckBox {
+        text: "Download one at a time, in this order";
+        checked: Data.picker-ordered;
+        toggled => { Actions.pick-ordered(self.checked); }
+    }
+    if Data.picker-problem != "": Text {
+        text: Data.picker-problem;
+        color: Theme.tone(Tone.bad);
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        Button { text: "Not now"; clicked => { root.close(); } }
+        Button {
+            text: "Download";
+            primary: true;
+            enabled: !Data.picker-busy;
+            clicked => { Actions.pick-submit(); }
+        }
+    }
+}

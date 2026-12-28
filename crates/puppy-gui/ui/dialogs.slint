@@ -2,7 +2,7 @@ import { Button, LineEdit, CheckBox, AboutSlint, Palette } from "std-widgets.sli
 import { Tone, Data, Actions, Theme } from "types.slint";
 
 /// A panel over the dimmed window. Escape closes it.
-component Sheet inherits Rectangle {
+export component Sheet inherits Rectangle {
     in property <string> title;
     in property <length> panel-width: 480px;
     /// Off for a sheet that focuses a field of its own.
@@ -37,6 +37,8 @@ component Sheet inherits Rectangle {
             drop-shadow-color: #00000060;
 
             content := VerticalLayout {
+                // Keeps the sheet's size out of the window's: a sheet may depend on that.
+                y: 0;
                 padding: 20px;
                 spacing: 12px;
                 Text {

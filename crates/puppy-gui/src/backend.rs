@@ -86,16 +86,27 @@ async fn exec(
         Cmd::FetchDetail(id) => Some(id),
         _ => None,
     };
+    // The picker hears about its own commands: a refusal shows in it.
+    let files_of = match cmd {
+        Cmd::FetchFiles(id) => Some(id),
+        _ => None,
+    };
+    let select_of = match cmd {
+        Cmd::SelectFiles { id, .. } => Some(id),
+        _ => None,
+    };
     let restart = cmd == Cmd::RestartDaemon;
     let result = api.exec(cmd).await;
     if restart {
         reconnect.notify_one();
     }
-    let msg = match (result, detail_of) {
-        (Ok(Some(msg)), _) => msg,
+    let msg = match (result, detail_of, files_of, select_of) {
+        (Ok(Some(msg)), ..) => msg,
         // Also when it failed, so the next one is asked for.
-        (_, Some(id)) => Msg::Detail(id, None),
-        (result, None) => Msg::CmdResult(CmdOutcome {
+        (_, Some(id), ..) => Msg::Detail(id, None),
+        (Err(e), _, Some(id), _) => Msg::FilesFailed(id, e),
+        (result, _, _, Some(id)) => Msg::Selected(id, result.map(|_| ())),
+        (result, ..) => Msg::CmdResult(CmdOutcome {
             label: label.into(),
             result: result.map(|_| ()),
         }),
@@ -111,7 +122,6 @@ fn label(cmd: &Cmd) -> &'static str {
         Cmd::Resume(_) => "resume",
         Cmd::Remove { .. } => "remove the download",
         Cmd::Restart(_) => "start over",
-        Cmd::SelectFiles { .. } => "choose the files",
         Cmd::RestartDaemon => "restart puppy",
         Cmd::Reveal { .. } => "show the folder",
         Cmd::OpenFile(_) => "open the file",

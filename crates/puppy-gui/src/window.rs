@@ -2,18 +2,19 @@
 //! what the user does into commands. Everything here runs on the UI thread.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use puppy_core::types::{DownloadId, EngineDetail, Selection};
+use puppy_core::types::{DownloadId, EngineDetail, TorrentFile};
 use puppy_proto::{DownloadSnapshot, Event, Settings, Totals};
-use puppy_tui::app::{AddForm, App, Cmd, History, Msg, TextInput};
+use puppy_tui::app::{Action, AddForm, App, Cmd, CmdError, History, Msg, Picker, TextInput};
 use puppy_tui::format::speed;
 use puppy_tui::theme::{Theme as TermTheme, ThemeChoice as TermThemeChoice};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::{Actions, Cell, Data, Detail, Field, MainWindow, Row, view};
+use crate::{Actions, Cell, Data, Detail, Field, MainWindow, PickRow, Row, view};
 
 const NO_PUPPY: &str =
     "The puppy program was not found. Install it, or set PUPPY_BIN to where it is.";
@@ -35,6 +36,13 @@ struct State {
     history: History,
     /// Only asked what a download's state allows; see [`view::detail`].
     rules: App,
+    /// The torrent file picker, while it is up.
+    picker: Option<Picker>,
+    /// The torrent whose files are being fetched for the picker.
+    listing: Option<DownloadId>,
+    /// Torrents whose picker already opened by itself: once each.
+    asked: HashSet<DownloadId>,
+    picks: Rc<VecModel<PickRow>>,
     rows: Rc<VecModel<Row>>,
     fields: Rc<VecModel<Field>>,
     cells: Rc<VecModel<Cell>>,
@@ -61,6 +69,10 @@ pub fn connect(
         fetching: None,
         history: History::default(),
         rules: App::new(TermTheme::detect(TermThemeChoice::Dark, &|_| None)),
+        picker: None,
+        listing: None,
+        asked: HashSet::new(),
+        picks: Rc::default(),
         rows: Rc::default(),
         fields: Rc::default(),
         cells: Rc::default(),
@@ -71,6 +83,7 @@ pub fn connect(
     data.set_fields(ModelRc::from(state.fields.clone()));
     data.set_cells(ModelRc::from(state.cells.clone()));
     data.set_speeds(ModelRc::from(state.speeds.clone()));
+    data.set_picks(ModelRc::from(state.picks.clone()));
     data.set_versions(concat!("puppy-gui ", env!("CARGO_PKG_VERSION"), " (prototype)").into());
     data.set_down(speed(0).into());
     data.set_up(speed(0).into());
@@ -109,15 +122,51 @@ fn connect_actions(ui: &MainWindow, state: &Rc<RefCell<State>>) {
     let s = state.clone();
     actions.on_restart(move |id| s.borrow().send_for(&id, Cmd::Restart));
     let s = state.clone();
-    actions.on_choose_all(move |id| {
-        s.borrow().send_for(&id, |id| Cmd::SelectFiles {
-            id,
-            selection: Selection {
-                globs: vec!["*".into()],
-                ..Selection::default()
-            },
+    actions.on_choose_files(move |id| {
+        if let Ok(id) = id.parse() {
+            s.borrow_mut().list_files(id);
+        }
+    });
+    let s = state.clone();
+    actions.on_pick_toggle(move |row| {
+        s.borrow_mut().pick(|p| {
+            p.cursor = row.max(0) as usize;
+            p.toggle_row(p.cursor);
         })
     });
+    let s = state.clone();
+    actions.on_pick_fold(move |row, fold| {
+        s.borrow_mut()
+            .pick(|p| view::fold(p, row.max(0) as usize, fold))
+    });
+    let s = state.clone();
+    actions.on_pick_all(move |on| s.borrow_mut().pick(|p| p.set_all(on)));
+    let s = state.clone();
+    actions.on_pick_filter(move |text| {
+        s.borrow_mut().pick(|p| {
+            p.filter = TextInput::with_value(&text);
+            p.cursor = 0;
+        })
+    });
+    let s = state.clone();
+    actions.on_pick_ordered(move |on| s.borrow_mut().pick(|p| p.ordered = on));
+    let s = state.clone();
+    actions.on_pick_move(move |n| {
+        let mut s = s.borrow_mut();
+        s.pick(|p| p.scroll(n as isize));
+        s.picker.as_ref().map_or(0, |p| p.cursor as i32)
+    });
+    let s = state.clone();
+    actions.on_pick_submit(move || {
+        let mut s = s.borrow_mut();
+        let mut cmd = None;
+        s.pick(|p| cmd = p.submit());
+        if let Some(cmd) = cmd {
+            s.send(cmd);
+        }
+    });
+    let s = state.clone();
+    actions.on_pick_close(move || s.borrow_mut().close_picker());
     let s = state.clone();
     actions.on_show_folder(move |id| {
         let s = s.borrow();
@@ -207,6 +256,99 @@ impl State {
         }
     }
 
+    fn choosing(&self, d: &DownloadSnapshot) -> bool {
+        self.rules.can(Action::ChooseFiles, d)
+    }
+
+    /// Fetches a torrent's files; its picker opens once they are here.
+    fn list_files(&mut self, id: DownloadId) {
+        self.asked.insert(id);
+        self.listing = Some(id);
+        self.send(Cmd::FetchFiles(id));
+    }
+
+    /// Opens the picker of a torrent that started waiting for a file choice, the
+    /// selected one first, and closes it when the choice was made elsewhere.
+    fn update_picker(&mut self) {
+        if let Some(p) = &self.picker {
+            let waits = |d: &DownloadSnapshot| d.id == p.id && self.choosing(d);
+            if !self.downloads.iter().any(waits) {
+                self.close_picker();
+            }
+        }
+        if self.picker.is_none() && self.listing.is_none() && self.connected {
+            let waits = |d: &&DownloadSnapshot| self.choosing(d) && !self.asked.contains(&d.id);
+            let selected = self.selected_index().map(|i| &self.downloads[i]);
+            if let Some(d) = selected
+                .filter(waits)
+                .or_else(|| self.downloads.iter().find(waits))
+            {
+                self.list_files(d.id);
+            }
+        }
+    }
+
+    fn open_picker(&mut self, id: DownloadId, files: Vec<TorrentFile>) {
+        if self.listing != Some(id) {
+            return;
+        }
+        self.listing = None;
+        // Unless it was answered elsewhere meanwhile.
+        if let Some(d) = self
+            .downloads
+            .iter()
+            .find(|d| d.id == id && self.choosing(d))
+        {
+            self.picker = Some(Picker::with_files(id, &d.name, files));
+            self.show_picker();
+        }
+    }
+
+    fn close_picker(&mut self) {
+        self.picker = None;
+        self.show_picker();
+    }
+
+    fn pick(&mut self, change: impl FnOnce(&mut Picker)) {
+        if let Some(p) = &mut self.picker {
+            change(p);
+            self.show_picker();
+        }
+    }
+
+    fn show_picker(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let data = ui.global::<Data>();
+        let Some(p) = &self.picker else {
+            data.set_picker_open(false);
+            return;
+        };
+        sync(&self.picks, view::picks(p));
+        data.set_picker_name(view::safe(&p.name));
+        data.set_picker_cursor(p.cursor as i32);
+        data.set_picker_summary(view::pick_summary(p).into());
+        data.set_picker_problem(view::safe(p.error.as_deref().unwrap_or_default()));
+        data.set_picker_ordered(p.ordered);
+        data.set_picker_busy(p.submitting);
+        data.set_picker_open(true);
+    }
+
+    fn on_selected(&mut self, id: DownloadId, result: Result<(), CmdError>) {
+        match (result, &self.picker) {
+            (Ok(()), Some(p)) if p.id == id => self.close_picker(),
+            (Err(e), Some(p)) if p.id == id => self.pick(|p| p.refused(&e.to_string())),
+            (Err(e), _) => self.error("choose the files", &e),
+            _ => {}
+        }
+    }
+
+    fn error(&self, what: &str, e: &CmdError) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.global::<Data>()
+                .set_error(format!("Could not {what}: {e}").into());
+        }
+    }
+
     fn on_msg(&mut self, msg: Msg) {
         let Some(ui) = self.ui.upgrade() else { return };
         let data = ui.global::<Data>();
@@ -253,9 +395,17 @@ impl State {
             }
             Msg::CmdResult(outcome) => {
                 if let Err(e) = outcome.result {
-                    data.set_error(format!("Could not {}: {e}", outcome.label).into());
+                    self.error(&outcome.label, &e);
                 }
             }
+            Msg::Files(id, files) => self.open_picker(id, files),
+            Msg::FilesFailed(id, e) => {
+                if self.listing == Some(id) {
+                    self.listing = None;
+                }
+                self.error("list the torrent's files", &e);
+            }
+            Msg::Selected(id, result) => self.on_selected(id, result),
             Msg::Disconnected => self.lost("Connection to puppy lost. Reconnecting…", false),
             Msg::Incompatible(_) => self.lost(
                 "The running puppy is another version than this window. Restart it to continue.",
@@ -273,6 +423,7 @@ impl State {
     fn lost(&mut self, why: &str, can_restart: bool) {
         self.connected = false;
         self.fetching = None;
+        self.listing = None;
         if let Some(ui) = self.ui.upgrade() {
             let data = ui.global::<Data>();
             data.set_connected(false);
@@ -307,6 +458,7 @@ impl State {
             data.set_up(speed(self.totals.up_bps).into());
         }
         self.show_detail();
+        self.update_picker();
     }
 
     fn show_detail(&self) {
