@@ -4,8 +4,9 @@ A desktop window for puppy, built with [Slint](https://slint.dev). It is one mor
 of the daemon, like the terminal dashboard: both show the same queue, and closing the
 window leaves downloads running.
 
-It has its own `Cargo.lock` and is not a workspace member, so the main build, CI and
-releases do not involve it.
+It has its own `Cargo.lock` and is not a workspace member, so the main build and releases
+do not involve it. Its own workflow (`.github/workflows/gui.yml`) checks it on Linux, macOS
+and Windows, opens the window on each, and keeps the binaries and screenshots as artifacts.
 
 ## Run it
 

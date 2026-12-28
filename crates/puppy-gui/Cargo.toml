@@ -1,5 +1,5 @@
-# A prototype, kept out of the workspace so the main build, CI and releases are not
-# affected by Slint (see `exclude` in the root Cargo.toml). Build it from this folder.
+# A prototype, kept out of the workspace so the main build and releases are not affected
+# by Slint (see `exclude` in the root Cargo.toml). Build it from this folder.
 [package]
 name = "puppy-gui"
 description = "A desktop window for the puppy download manager (prototype)"

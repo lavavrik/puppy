@@ -1,0 +1,107 @@
+name: GUI
+
+# Checks the GUI prototype (crates/puppy-gui), which is not a workspace member, and
+# opens its window on each system. Kept apart from ci.yml, which releases wait for: the
+# prototype must not hold one up. The `app` job's artifacts are the binary to try and a
+# screenshot of it running.
+on:
+  push:
+    # Any branch, and any crate: the GUI builds on most of them.
+    paths: ['crates/**', '!**.md', 'scripts/gui-smoke.sh', '.github/workflows/gui.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gui-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Check ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: crates/puppy-gui
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/puppy-gui
+      - name: Install fontconfig's development files
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked
+
+  app:
+    name: App ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/puppy-gui
+      - name: Install what Linux needs to build and show a window
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig-dev libxkbcommon-x11-0 xvfb imagemagick
+      - name: Build
+        working-directory: crates/puppy-gui
+        run: cargo build --locked --profile dist
+      - name: Get the latest released puppy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p app puppy
+          gh release download --repo "$GITHUB_REPOSITORY" --dir puppy \
+            --pattern '*-${{ matrix.target }}.tar.gz' --pattern '*-${{ matrix.target }}.zip'
+          cd puppy
+          if [[ $RUNNER_OS == Windows ]]; then 7z x -y ./*.zip; else tar xzf ./*.tar.gz; fi
+          mv puppy-*/ release
+      - name: Open the window
+        run: |
+          exe=; [[ $RUNNER_OS == Windows ]] && exe=.exe
+          cp "crates/puppy-gui/target/dist/puppy-gui$exe" app/
+          smoke=(scripts/gui-smoke.sh "$PWD/app/puppy-gui$exe" "$PWD/puppy/release/puppy$exe" "$PWD/app/screenshot.png")
+          if [[ $RUNNER_OS == Linux ]]; then
+            smoke=(xvfb-run -a -s "-screen 0 1280x800x24" "${smoke[@]}")
+          fi
+          "${smoke[@]}"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: puppy-gui-${{ matrix.target }}
+          path: app/*
