@@ -790,7 +790,8 @@ impl State {
             Msg::Selected(id, result) => self.on_selected(id, result),
             Msg::Disconnected => self.lost("Connection to puppy lost. Reconnecting…", false),
             Msg::Incompatible(_) => self.lost(
-                "The running puppy is another version than this window. Restart it to continue.",
+                "The running puppy is another version than this window. Restart it, and if that \
+                 does not help, download the window's latest version.",
                 true,
             ),
             Msg::NoDaemon(e) | Msg::ConnectError(e) if !self.no_puppy => {

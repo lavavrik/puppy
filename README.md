@@ -137,6 +137,11 @@ newer, and the static `-musl` build otherwise (no glibc, or an older one). Set
 curl -fsSL https://raw.githubusercontent.com/lavavrik/puppy/main/scripts/install.sh | PUPPY_LIBC=musl sh
 ```
 
+**A desktop window** (prototype) comes as a separate download for the same platforms,
+except the static Linux builds: `puppy-gui-<version>-<platform>`. It shows the same queue
+as the dashboard and needs `puppy` installed. See its
+[README](crates/puppy-gui/README.md).
+
 **By hand:** download the archive from the release page, check it with
 `shasum -a 256 -c <archive>.sha256`, unpack it and put `puppy` (`puppy.exe`)
 anywhere on your `PATH`. The macOS and Windows binaries are not signed, so
@@ -341,6 +346,7 @@ known limits are in [docs/browser.md](docs/browser.md).
 | `crates/puppy-proto`      | The daemon ↔ client protocol types and framing.                 |
 | `crates/puppy-client`     | Client library: connecting, requests, events, auto-spawning.    |
 | `crates/puppy-testserver` | HTTP, FTP(S) and SFTP servers for tests (throttling, failures). |
+| `crates/puppy-gui`        | The desktop window (Slint), outside the workspace.              |
 | `extension/`              | The browser extension (MV3) that hands downloads to puppy.      |
 
 How the pieces fit together (daemon, protocol, engines, dashboard) is in
@@ -348,19 +354,21 @@ How the pieces fit together (daemon, protocol, engines, dashboard) is in
 
 ## Releasing
 
-1. Bump `version` in the root `Cargo.toml`.
+1. Bump `version` in the root `Cargo.toml` and in `crates/puppy-gui/Cargo.toml`, then run
+   `cargo check` in both folders: each has a `Cargo.lock` with the version in it.
 2. Write the release notes in `docs/releases/v0.2.0.md` (what changed, how to
    install, known issues; [v0.1.1](docs/releases/v0.1.1.md) is the model).
    The release workflow refuses to run without this file. Commit both.
 3. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
 4. The [Release workflow](.github/workflows/release.yml) runs the tests on
-   every platform, builds the eight archives and **publishes** the release with
-   them, `SHA256SUMS` and the notes. Installs pick it up within a day. If any
+   every platform, builds the eight archives and the six of the desktop window, and
+   **publishes** the release with them, `SHA256SUMS` and the notes. Installs pick it up within a day. If any
    test or build fails, nothing is released: fix it and move the tag. A tag
    like `v0.2.0-rc.1` is published as a pre-release, which installs ignore.
 
 The archives are built by `cargo build --profile dist` and
-[`scripts/package.sh`](scripts/package.sh), which also run locally.
+[`scripts/package.sh`](scripts/package.sh) (the window's in `crates/puppy-gui`, by
+[`scripts/package-gui.sh`](scripts/package-gui.sh)), which also run locally.
 `package.sh` generates the completions and man pages by running the built
 binary (or, when that binary is for another platform, a host build). The
 workflow can be started from the Actions tab to build the archives without

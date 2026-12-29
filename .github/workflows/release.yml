@@ -1,6 +1,6 @@
 name: Release
 
-# Builds puppy for every supported platform and publishes a GitHub release with the
+# Builds puppy and its window (puppy-gui) for every supported platform and publishes a GitHub release with the
 # archives, once the tests pass on every platform. Runs when a version tag (v0.1.0)
 # is pushed; a tag with a pre-release suffix (v0.2.0-rc.1) is published as a
 # pre-release, which installers and self-updates never pick up. It can also be
@@ -19,7 +19,7 @@ permissions:
 
 # ci.yml (called below as `test`) must not declare a concurrency group: inside a
 # called workflow `github.workflow` is the caller's name, so its group would equal
-# this one and GitHub cancels the call as a deadlock.
+# this one and GitHub cancels the call as a deadlock. gui.yml's group has a fixed name.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -42,6 +42,20 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
             exit 1
           fi
+      # It has its own version and Cargo.lock, which also holds this workspace's version.
+      - name: The GUI has the same version
+        run: |
+          id=$(cargo pkgid -p puppy)
+          version=${id##*#}; version=${version##*@}
+          cd crates/puppy-gui
+          grep -qx "version = \"$version\"" Cargo.toml || {
+            echo "::error::crates/puppy-gui/Cargo.toml is not at version $version"
+            exit 1
+          }
+          cargo metadata --locked --format-version 1 >/dev/null || {
+            echo "::error::crates/puppy-gui/Cargo.lock is outdated: run cargo update --workspace there"
+            exit 1
+          }
       - name: The release notes exist
         if: github.ref_type == 'tag'
         run: |
@@ -108,9 +122,13 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  gui:
+    needs: version
+    uses: ./.github/workflows/gui.yml
+
   release:
     name: Publish release
-    needs: [test, build]
+    needs: [test, build, gui]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -120,6 +138,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          # Not gui.yml's screenshots.
+          pattern: puppy-*
           merge-multiple: true
       - name: Publish the release
         env:

@@ -1,14 +1,17 @@
 name: GUI
 
-# Checks the GUI prototype (crates/puppy-gui), which is not a workspace member, and
-# opens its window on each system. Kept apart from ci.yml, which releases wait for: the
-# prototype must not hold one up. The `app` job's artifacts are the binary to try and a
-# screenshot of it running.
+# Checks the GUI (crates/puppy-gui), which is not a workspace member, then builds and
+# packages it for each platform and opens the packaged window there. The release workflow
+# calls this and publishes the `puppy-gui-*` artifacts, so what is released is what was
+# opened. The `gui-screenshot-*` artifacts show it running.
 on:
   push:
-    # Any branch, and any crate: the GUI builds on most of them.
-    paths: ['crates/**', '!**.md', 'scripts/gui-smoke.sh', '.github/workflows/gui.yml']
+    # Any branch, and any crate: the GUI builds on most of them. Not tags: a release
+    # tag runs this through release.yml.
+    branches: ['**']
+    paths: ['crates/**', '!**.md', 'scripts/gui-smoke.sh', 'scripts/package-gui.sh', '.github/workflows/gui.yml']
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -59,20 +62,31 @@ jobs:
   app:
     name: App ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          # The oldest runner, for glibc 2.35 and newer, as in release.yml. No musl
+          # build: a static binary cannot load the system's window and graphics libraries.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          # Not cross-compiled, unlike in release.yml: the window is opened here.
           - { target: aarch64-apple-darwin, os: macos-latest }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: aarch64-pc-windows-msvc, os: windows-11-arm }
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: crates/puppy-gui
+          key: ${{ matrix.target }}
+          workspaces: |
+            .
+            crates/puppy-gui
       - name: Install what Linux needs to build and show a window
         if: runner.os == 'Linux'
         run: |
@@ -80,28 +94,35 @@ jobs:
           sudo apt-get install -y libfontconfig-dev libxkbcommon-x11-0 xvfb imagemagick
       - name: Build
         working-directory: crates/puppy-gui
-        run: cargo build --locked --profile dist
-      - name: Get the latest released puppy
-        env:
-          GH_TOKEN: ${{ github.token }}
+        run: cargo build --locked --profile dist --target ${{ matrix.target }}
+      - name: Package
+        run: scripts/package-gui.sh ${{ matrix.target }}
+      # Of the same commit: the two must speak the same protocol version.
+      - name: Build the puppy to open it with
+        run: cargo build --locked -p puppy
+      - name: Open the packaged window
         run: |
-          mkdir -p app puppy
-          gh release download --repo "$GITHUB_REPOSITORY" --dir puppy \
-            --pattern '*-${{ matrix.target }}.tar.gz' --pattern '*-${{ matrix.target }}.zip'
-          cd puppy
-          if [[ $RUNNER_OS == Windows ]]; then 7z x -y ./*.zip; else tar xzf ./*.tar.gz; fi
-          mv puppy-*/ release
-      - name: Open the window
-        run: |
+          mkdir unpacked
+          if [[ $RUNNER_OS == Windows ]]; then
+            7z x -y -ounpacked dist/*.zip
+          else
+            tar -C unpacked -xzf dist/*.tar.gz
+          fi
           exe=; [[ $RUNNER_OS == Windows ]] && exe=.exe
-          cp "crates/puppy-gui/target/dist/puppy-gui$exe" app/
-          smoke=(scripts/gui-smoke.sh "$PWD/app/puppy-gui$exe" "$PWD/puppy/release/puppy$exe" "$PWD/app/screenshot.png")
+          gui=$(find "$PWD/unpacked" -type f -name "puppy-gui$exe")
+          smoke=(scripts/gui-smoke.sh "$gui" "$PWD/target/debug/puppy$exe" "$PWD/screenshot.png")
           if [[ $RUNNER_OS == Linux ]]; then
             smoke=(xvfb-run -a -s "-screen 0 1280x800x24" "${smoke[@]}")
           fi
           "${smoke[@]}"
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
         with:
           name: puppy-gui-${{ matrix.target }}
-          path: app/*
+          path: dist/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: gui-screenshot-${{ matrix.target }}
+          path: screenshot.png
+          if-no-files-found: ignore

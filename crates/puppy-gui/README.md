@@ -4,11 +4,27 @@ A desktop window for puppy, built with [Slint](https://slint.dev). It is one mor
 of the daemon, like the terminal dashboard: both show the same queue, and closing the
 window leaves downloads running.
 
-It has its own `Cargo.lock` and is not a workspace member, so the main build and releases
-do not involve it. Its own workflow (`.github/workflows/gui.yml`) checks it on Linux, macOS
-and Windows, opens the window on each, and keeps the binaries and screenshots as artifacts.
+## Install
 
-## Run it
+It uses the `puppy` program, so [install that](https://github.com/lavavrik/puppy#install)
+first. Then download `puppy-gui-<version>-<platform>` from the
+[latest release](https://github.com/lavavrik/puppy/releases/latest) and unpack it anywhere.
+
+- **Linux:** run `puppy-gui`. It needs glibc 2.35 or newer and fontconfig, which desktops
+  have. There is no static (musl) build.
+- **macOS:** open `puppy.app`. It is not signed by an Apple developer account, so macOS
+  refuses at first: allow it in System Settings, Privacy & Security, or run
+  `xattr -dr com.apple.quarantine puppy.app`.
+- **Windows:** run `puppy-gui.exe`. It is not signed, so SmartScreen may warn once.
+
+`puppy` updates itself; the window does not yet, so download its new version now and then.
+
+## Build it
+
+It has its own `Cargo.lock` and is not a workspace member, so the main build does not
+involve it. Its workflow (`.github/workflows/gui.yml`) checks it on Linux, macOS and
+Windows, and packages it and opens the window on every platform it is released for. The
+release workflow calls that one and publishes its archives.
 
 ```sh
 cd crates/puppy-gui
@@ -43,7 +59,7 @@ What the dashboard and the `puppy` command do for a person:
 
 ## Not yet
 
-- A tray icon, packaging, updating itself.
+- A tray icon, an installer, an app icon, signing, updating itself.
 - File dialogs on Linux go through the desktop portal. Without one, "Browse…" does nothing
   and a path has to be typed.
 - It takes the daemon connection, form parsing and formatting from `puppy-tui`, which
