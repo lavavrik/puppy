@@ -36,7 +36,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Intel, as Apple silicon runners are often not to be had; `apple-silicon` needs one.
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
     defaults:
       run:
         working-directory: crates/puppy-gui
@@ -72,8 +73,8 @@ jobs:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
           - { target: x86_64-apple-darwin, os: macos-15-intel }
-          # Not cross-compiled, unlike in release.yml: the window is opened here.
-          - { target: aarch64-apple-darwin, os: macos-latest }
+          # Cross-compiled, as in release.yml; `apple-silicon` opens it.
+          - { target: aarch64-apple-darwin, os: macos-15-intel, cross: true }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
           - { target: aarch64-pc-windows-msvc, os: windows-11-arm }
     steps:
@@ -99,8 +100,10 @@ jobs:
         run: scripts/package-gui.sh ${{ matrix.target }}
       # Of the same commit: the two must speak the same protocol version.
       - name: Build the puppy to open it with
+        if: ${{ !matrix.cross }}
         run: cargo build --locked -p puppy
       - name: Open the packaged window
+        if: ${{ !matrix.cross }}
         run: |
           mkdir unpacked
           if [[ $RUNNER_OS == Windows ]]; then
@@ -124,5 +127,36 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: gui-screenshot-${{ matrix.target }}
+          path: screenshot.png
+          if-no-files-found: ignore
+
+  # The only job on an Apple silicon runner, and a short one: GitHub often has none free.
+  # Re-running it alone is enough then.
+  apple-silicon:
+    name: Open aarch64-apple-darwin
+    needs: app
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v8
+        with:
+          name: puppy-gui-aarch64-apple-darwin
+          path: dist
+      - name: Build the puppy to open it with
+        run: cargo build --locked -p puppy
+      - name: Open the packaged window
+        run: |
+          mkdir unpacked
+          tar -C unpacked -xzf dist/*.tar.gz
+          app=$(find "$PWD/unpacked" -type d -name puppy.app)
+          codesign --verify --strict "$app"
+          scripts/gui-smoke.sh "$app/Contents/MacOS/puppy-gui" "$PWD/target/debug/puppy" "$PWD/screenshot.png"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: gui-screenshot-aarch64-apple-darwin
           path: screenshot.png
           if-no-files-found: ignore
